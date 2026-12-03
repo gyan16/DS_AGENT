@@ -162,11 +162,13 @@ def profile_dataset(df: pd.DataFrame, target: str, seed: int = 0) -> dict[str, A
         if p["missing_pct"] >= HIGH_MISSING:
             warnings.append(Warning("HIGH_MISSING", "warning", col,
                                     f"{p['missing_pct']:.0%} missing; consider a missing-indicator or dropping"))
-        if p["unique_ratio"] >= ID_UNIQUE_RATIO and p["kind"] in ("numeric", "categorical", "numeric_as_text") \
-                and n_rows > 50 and not (p["kind"] == "numeric" and df[col].dtype.kind == "f"):
+        id_like = (p["unique_ratio"] >= ID_UNIQUE_RATIO and n_rows > 50
+                   and p["kind"] in ("numeric", "categorical", "numeric_as_text")
+                   and not (p["kind"] == "numeric" and df[col].dtype.kind == "f"))
+        if id_like:
             warnings.append(Warning("ID_LIKE", "warning", col,
                                     "almost every value is unique; likely an identifier, exclude from features"))
-        if p["kind"] == "categorical" and p["n_unique"] > HIGH_CARDINALITY:
+        if p["kind"] == "categorical" and p["n_unique"] > HIGH_CARDINALITY and not id_like:
             warnings.append(Warning("HIGH_CARDINALITY", "info", col,
                                     f"{p['n_unique']} levels; use target/ordinal encoding, not one-hot"))
         if p["kind"] in ("numeric_as_text", "datetime_as_text"):

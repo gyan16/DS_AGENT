@@ -5,7 +5,7 @@ A multi-agent system for tabular ML on messy business data. It produces a
 leakage, overfitting, wrong metrics and unsupported claims, and can send work
 back for fixes.
 
-**Status:** weeks 1–2, building the single-agent core loop. See `docs/week1-plan.md`.
+**Status:** weeks 1–2, single-agent core loop (tasks 1–6, 8, 10 done). See `docs/week1-plan.md`.
 
 ## Architecture (target)
 Supervisor → Profiling → Features → Modeling → Critic (can reject → Modeling) → Report.
@@ -15,9 +15,26 @@ LangGraph with checkpointing; agent code runs in a Docker sandbox with no networ
 - `docs/decisions.md` — every tool/API decision and why
 - `docs/week1-plan.md` — current phase
 
-## Setup (once dependencies are approved)
+## Setup
 ```bash
 uv sync
 cp .env.example .env   # add free Gemini / Groq keys
-uv run pytest
+uv run pytest          # sandbox tests need Docker running
 ```
+
+## Usage
+```bash
+# Data checks only (no LLM): task type, leakage, ID columns, missing values, imbalance
+uv run dsagent profile data.csv --target churned
+
+# Full agent: profile -> plan -> you approve (or give feedback) -> code -> sandbox -> report
+uv run dsagent run data.csv --target churned
+uv run dsagent run data.csv --target churned --auto-approve   # skip the approval step
+
+# Re-run a finished run's final code on the same data; checks data hash and metrics match
+uv run dsagent replay runs/<run_id>
+```
+
+Each run writes `runs/<run_id>/`: `run.json` (audit record: data hash, seed, versions,
+LLM usage, plan, approvals, every attempt), `code/attempt_N.py`, `code/final.py`,
+`metrics.json`, `report.md`, `profile.json` and the LangGraph checkpoint.
