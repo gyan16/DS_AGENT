@@ -11,6 +11,7 @@ Isolation (each layer matters on its own):
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import tempfile
@@ -92,6 +93,20 @@ class SandboxRunner:
         self.cpus = cpus
         self.pids_limit = pids_limit
         self.workspace = workspace or Path(tempfile.gettempdir()) / "dsagent-sandbox"
+
+    def describe(self) -> dict:
+        """What a run record needs to reproduce the execution environment."""
+        try:
+            image_id = self.client.images.get(self.image).id
+        except ImageNotFound:
+            image_id = None
+        return {
+            "image": self.image, "image_id": image_id,
+            "dockerfile_sha256": hashlib.sha256(
+                (DOCKERFILE_DIR / "Dockerfile").read_bytes()).hexdigest(),
+            "limits": {"timeout_s": self.timeout_s, "memory": self.memory, "cpus": self.cpus,
+                       "pids": self.pids_limit, "network": "none"},
+        }
 
     def ensure_image(self, rebuild: bool = False) -> None:
         """Build the sandbox image if missing.

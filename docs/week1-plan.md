@@ -23,7 +23,7 @@ errors, and saves a reproducible run record. No multi-agent split yet.
 | 5 ✅ | **LangGraph loop**: state, nodes (plan, code, execute, reflect), SQLite checkpointer, retry ≤N then escalate | Agent finishes on a clean dataset (tested with scripted LLM + real sandbox; real Gemini run pending) |
 | 6 ✅ | **Human checkpoint**: `interrupt()` for plan approval | Run pauses, resumes after approval |
 | 7 | **Baseline modeling**: dummy → linear → LightGBM, with cross-validation | Agent reports CV scores for all three |
-| 8 | **Run record**: generated code, data hash, seeds, package versions, LLM calls/tokens | `runs/<id>/` can be replayed |
+| 8 ✅ | **Run record**: generated code, data hash, seeds, package versions, LLM calls/tokens | `runs/<id>/` can be replayed |
 | 9 | Dev datasets: 3 small OpenML tasks (e.g. `credit-g`, `adult`, one regression) | Scripted download |
 | 10 | CLI: `dsagent run data.csv --target y` | Works end to end |
 
