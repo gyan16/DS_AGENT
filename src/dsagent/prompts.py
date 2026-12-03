@@ -31,7 +31,18 @@ Target column: {target}
 Dataset profile (JSON):
 {profile}"""
 
-CODE_SYSTEM = """\
+PLAN_REVISE = """\
+A human reviewer rejected your previous plan.
+
+Previous plan:
+{previous_plan}
+
+Reviewer feedback:
+{feedback}
+
+Write a revised plan that addresses the feedback. Reply with ONLY the JSON object."""
+
+CODE_SYSTEM ="""\
 You write complete, runnable Python scripts that carry out a modeling plan.
 Reply with ONLY one ```python code block. No explanations outside it.
 

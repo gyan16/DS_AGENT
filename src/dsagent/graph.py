@@ -1,9 +1,12 @@
 """Single-agent loop as a LangGraph state graph (weeks 1-2).
 
-    profile -> plan -> write_code -> execute --ok--> summarize -> END
-                           ^            |
-                           +--error-----+  (up to max_code_retries, then -> failed)
+    profile -> plan -> [approve_plan] -> write_code -> execute --ok--> summarize -> END
+                ^          |                 ^            |
+                +-feedback-+                 +--error-----+  (up to max_code_retries,
+                (rejected with no feedback -> END)               then -> failed)
 
+approve_plan is a human checkpoint (LangGraph `interrupt`): the run pauses until
+the caller resumes it with Command(resume={"approved": bool, "feedback": str}).
 Any node that hits the LLM budget sets status="budget_exceeded" and the graph stops.
 In weeks 3-4 these nodes become separate agents (Profiling, Modeling, Critic, Report)
 under a supervisor; the state and checkpointing stay the same.
@@ -19,13 +22,15 @@ from typing import Annotated, Any, Literal, Protocol, TypedDict
 
 import pandas as pd
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
 
 from dsagent import prompts
 from dsagent.llm import BudgetExceeded, LLMClient
 from dsagent.sandbox.runner import SandboxResult
 from dsagent.tools.profiling import profile_dataset
 
-Status = Literal["running", "done", "failed", "budget_exceeded"]
+Status = Literal["running", "done", "failed", "budget_exceeded", "rejected"]
+MAX_PLAN_REVISIONS = 3
 
 
 class Sandbox(Protocol):
@@ -41,6 +46,9 @@ class AgentState(TypedDict, total=False):
     # working state
     profile: dict[str, Any]
     plan: dict[str, Any]
+    plan_feedback: str      # reviewer feedback on the last rejected plan
+    plan_revisions: int
+    approvals: Annotated[list[dict[str, Any]], operator.add]  # audit: every decision
     code: str
     attempts: int
     last_result: dict[str, Any]
@@ -91,7 +99,14 @@ def _text(response: Any) -> str:
 # ---------------------------------------------------------------- graph
 
 def build_graph(llm: LLMClient, sandbox: Sandbox, *, max_code_retries: int = 3,
-                checkpointer: Any = None):
+                checkpointer: Any = None, require_approval: bool = False):
+    """Compile the agent graph.
+
+    require_approval: pause after planning for a human decision (needs a checkpointer,
+    because the paused run must be saved). The CLI turns it on; benchmarks leave it off.
+    """
+    if require_approval and checkpointer is None:
+        raise ValueError("require_approval=True needs a checkpointer to save the paused run")
     max_attempts = max_code_retries + 1
 
     def guarded(node):
@@ -110,17 +125,47 @@ def build_graph(llm: LLMClient, sandbox: Sandbox, *, max_code_retries: int = 3,
                 "status": "running"}
 
     def plan(state: AgentState) -> dict[str, Any]:
-        reply = llm.complete([
+        messages = [
             {"role": "system", "content": prompts.PLAN_SYSTEM},
             {"role": "user", "content": prompts.PLAN_USER.format(
                 goal=state["goal"], target=state["target"],
                 profile=json.dumps(compact_profile(state["profile"]), indent=1))},
-        ], role="planner")
+        ]
+        if state.get("plan_feedback"):  # revising a rejected plan
+            messages.append({"role": "user", "content": prompts.PLAN_REVISE.format(
+                previous_plan=json.dumps(state["plan"], indent=1),
+                feedback=state["plan_feedback"])})
+        reply = llm.complete(messages, role="planner")
         try:
             parsed = extract_json(_text(reply))
         except (ValueError, json.JSONDecodeError):
             parsed = {"raw_plan": _text(reply)}  # still usable as text by the coder
-        return {"plan": parsed}
+        return {"plan": parsed, "plan_revisions": state.get("plan_revisions", -1) + 1}
+
+    def approve_plan(state: AgentState) -> dict[str, Any]:
+        decision = interrupt({
+            "kind": "plan_approval",
+            "plan": state["plan"],
+            "revision": state["plan_revisions"],
+            "warnings": [f"{w['severity']}: {w['code']} ({w['column']})"
+                         for w in state["profile"]["warnings"]],
+        })
+        if isinstance(decision, bool):
+            decision = {"approved": decision}
+        approved = bool(decision.get("approved"))
+        feedback = (decision.get("feedback") or "").strip()
+        update: dict[str, Any] = {"approvals": [{
+            "kind": "plan", "revision": state["plan_revisions"],
+            "approved": approved, "feedback": feedback}]}
+        if approved:
+            update["plan_feedback"] = ""
+        elif feedback and state["plan_revisions"] < MAX_PLAN_REVISIONS:
+            update["plan_feedback"] = feedback
+        else:
+            update["status"] = "rejected"
+            update["error"] = ("Plan rejected by reviewer" if not feedback
+                               else f"Plan rejected after {MAX_PLAN_REVISIONS} revisions")
+        return update
 
     def write_code(state: AgentState) -> dict[str, Any]:
         dataset_file = Path(state["data_path"]).name
@@ -195,12 +240,23 @@ def build_graph(llm: LLMClient, sandbox: Sandbox, *, max_code_retries: int = 3,
             return "summarize"
         return "write_code" if state["attempts"] < max_attempts else "failed"
 
+    def after_approval(state: AgentState) -> str:
+        if state.get("status") == "rejected":
+            return END
+        return "plan" if state.get("plan_feedback") else "write_code"
+
     g = StateGraph(AgentState)
-    for node in (profile, plan, write_code, execute, summarize, failed):
+    nodes = [profile, plan, write_code, execute, summarize, failed]
+    if require_approval:
+        nodes.append(approve_plan)
+    for node in nodes:
         g.add_node(node.__name__, guarded(node))
     g.add_edge(START, "profile")
     g.add_edge("profile", "plan")
-    g.add_conditional_edges("plan", stop_if_over_budget("write_code"), ["write_code", END])
+    after_plan = "approve_plan" if require_approval else "write_code"
+    g.add_conditional_edges("plan", stop_if_over_budget(after_plan), [after_plan, END])
+    if require_approval:
+        g.add_conditional_edges("approve_plan", after_approval, ["plan", "write_code", END])
     g.add_conditional_edges("write_code", stop_if_over_budget("execute"), ["execute", END])
     g.add_conditional_edges("execute", after_execute, ["summarize", "write_code", "failed"])
     g.add_edge("summarize", END)
