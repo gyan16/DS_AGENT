@@ -10,7 +10,17 @@ Your code runs in an isolated Python 3.12 container:
   {{"metric": "<name>", "higher_is_better": true|false, "cv_folds": <int>,
     "models": {{"<model name>": {{"mean": <float>, "std": <float>}}, ...}},
     "best_model": "<model name>", "n_rows_used": <int>, "features_used": [<column names>]}}
+- "models" MUST contain these three keys, evaluated with the SAME cross-validation splits:
+    "dummy"    - sklearn DummyClassifier / DummyRegressor (the floor to beat)
+    "linear"   - LogisticRegression / Ridge in a Pipeline with imputation, scaling and
+                 one-hot encoding of categoricals
+    "lightgbm" - LGBMClassifier / LGBMRegressor (verbose=-1)
+  You may add more models after these.
+- All preprocessing must happen INSIDE the CV pipeline (no fitting on the full data first).
 - Use random_state=42 everywhere. Print short progress lines; no huge outputs.
+- Your results are checked automatically: missing baselines, a metric that does not fit
+  the task, a wrong best_model, or using the target / ID-like / leakage-flagged / excluded
+  columns as features will be rejected.
 """
 
 PLAN_SYSTEM = """\

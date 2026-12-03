@@ -13,19 +13,27 @@ from tests.test_graph import FIXED_CODE, PLAN, SUMMARY, ScriptedLLM, csv_path, i
 PLAN_V2 = json.dumps({**json.loads(PLAN), "metric": "pr_auc"})
 
 
-class MetricsSandbox:
-    """Pretends the script ran and wrote metrics.json."""
+VALID_METRICS = {
+    "metric": "roc_auc", "higher_is_better": True, "cv_folds": 5,
+    "models": {"dummy": {"mean": 0.5, "std": 0.0}, "linear": {"mean": 0.99, "std": 0.01},
+               "lightgbm": {"mean": 0.98, "std": 0.01}},
+    "best_model": "linear", "n_rows_used": 569, "features_used": ["mean radius", "mean texture"],
+}
 
-    def __init__(self, tmp):
+
+class MetricsSandbox:
+    """Pretends the script ran and wrote metrics.json (one entry per call; last one repeats)."""
+
+    def __init__(self, tmp, outputs=None):
         self.tmp, self.calls = tmp, 0
+        self.outputs = outputs or [VALID_METRICS]
 
     def run(self, code, data_dir=None, timeout_s=None):
         self.calls += 1
         out = self.tmp / f"out{self.calls}"
         out.mkdir()
-        (out / "metrics.json").write_text(json.dumps(
-            {"metric": "roc_auc", "models": {"lgbm": {"mean": 0.99, "std": 0.01}},
-             "best_model": "lgbm"}))
+        metrics = self.outputs[min(self.calls, len(self.outputs)) - 1]
+        (out / "metrics.json").write_text(json.dumps(metrics))
         return SandboxResult(exit_code=0, stdout="ok", stderr="", timed_out=False,
                              oom_killed=False, duration_s=0.1, output_dir=out)
 

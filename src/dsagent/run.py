@@ -34,6 +34,7 @@ from langgraph.types import Command
 
 from dsagent.graph import AgentState, Sandbox, build_graph
 from dsagent.llm import LLMClient
+from dsagent.tools.checks import lift_over_baselines
 
 SEED = 42  # the sandbox contract tells the generated code to use this everywhere
 HOST_PACKAGES = ["dsagent", "langgraph", "litellm", "pandas", "numpy", "scikit-learn",
@@ -144,6 +145,9 @@ def write_record(run_dir: Path, *, run_id: str, state: AgentState, llm: LLMClien
         "attempts": [{k: v for k, v in h.items() if k != "code"} for h in history],
         "final_code": "code/final.py" if final_ok else None,
         "metrics": state.get("metrics"),
+        "lift_over_baselines": lift_over_baselines(state["metrics"])
+        if state.get("metrics") else None,
+        "checks": state.get("checks", []),
     }
     (run_dir / "run.json").write_text(json.dumps(record, indent=1, default=str))
     (run_dir / "report.md").write_text(render_report(record, state))
@@ -165,6 +169,14 @@ def render_report(record: dict[str, Any], state: AgentState) -> str:
             star = " ⭐" if name == m.get("best_model") else ""
             lines.append(f"| {name}{star} | {s.get('mean', float('nan')):.4f} "
                          f"| {s.get('std', float('nan')):.4f} |")
+        lines.append("")
+        lift = record.get("lift_over_baselines")
+        if lift:
+            lines += ["**Best model vs baselines:** " + ", ".join(
+                f"{k.removeprefix('vs_')} {v:+.4f}" for k, v in lift.items()), ""]
+    if record.get("checks"):
+        lines += ["## Automatic check warnings", ""]
+        lines += [f"- **{c['code']}**: {c['message']}" for c in record["checks"]]
         lines.append("")
     if state.get("summary"):
         lines += ["## Summary", "", state["summary"], ""]

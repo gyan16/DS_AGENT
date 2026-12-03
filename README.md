@@ -5,7 +5,7 @@ A multi-agent system for tabular ML on messy business data. It produces a
 leakage, overfitting, wrong metrics and unsupported claims, and can send work
 back for fixes.
 
-**Status:** weeks 1–2, single-agent core loop (tasks 1–6, 8, 10 done). See `docs/week1-plan.md`.
+**Status:** weeks 1–2, single-agent core loop (tasks 1–8 and 10 done). See `docs/week1-plan.md`.
 
 ## Architecture (target)
 Supervisor → Profiling → Features → Modeling → Critic (can reject → Modeling) → Report.

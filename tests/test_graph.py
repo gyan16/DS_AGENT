@@ -45,7 +45,7 @@ y, X = df['target'], df.drop(columns=['target'])
 cv = StratifiedKFold(5, shuffle=True, random_state=42)
 models = {
     'dummy': DummyClassifier(),
-    'logreg': make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000)),
+    'linear': make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000)),
     'lightgbm': LGBMClassifier(random_state=42, verbose=-1, n_jobs=1),
 }
 res = {}
@@ -144,7 +144,7 @@ def test_error_then_fix_then_success_in_real_sandbox(csv_path, tmp_path):
     assert "KeyError" in retry_prompt and "df['Target']" in retry_prompt
     # metrics come from the executed code, and the baselines are there
     m = final["metrics"]
-    assert set(m["models"]) == {"dummy", "logreg", "lightgbm"}
+    assert set(m["models"]) == {"dummy", "linear", "lightgbm"}
     assert m["models"]["dummy"]["mean"] == pytest.approx(0.5)
     assert m["models"]["lightgbm"]["mean"] > 0.95
     assert final["summary"] == SUMMARY

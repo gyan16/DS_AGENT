@@ -27,6 +27,13 @@ from langgraph.types import interrupt
 from dsagent import prompts
 from dsagent.llm import BudgetExceeded, LLMClient
 from dsagent.sandbox.runner import SandboxResult
+from dsagent.tools.checks import (
+    Finding,
+    as_dicts,
+    check_metrics,
+    findings_text,
+    lift_over_baselines,
+)
 from dsagent.tools.profiling import profile_dataset
 
 Status = Literal["running", "done", "failed", "budget_exceeded", "rejected"]
@@ -53,6 +60,7 @@ class AgentState(TypedDict, total=False):
     attempts: int
     last_result: dict[str, Any]
     metrics: dict[str, Any]
+    checks: list[dict[str, str]]  # rule-check findings (warnings) on the accepted metrics
     summary: str
     status: Status
     error: str
@@ -195,6 +203,13 @@ def build_graph(llm: LLMClient, sandbox: Sandbox, *, max_code_retries: int = 3,
                 problem = "Script finished but did not write /output/metrics.json"
             except json.JSONDecodeError as exc:
                 problem = f"/output/metrics.json is not valid JSON: {exc}"
+        findings: list[Finding] = []
+        if metrics is not None:  # the code ran: now check WHAT it produced
+            findings = check_metrics(metrics, state["profile"], state.get("plan"))
+            errors = [f for f in findings if f.severity == "error"]
+            if errors:
+                problem = ("The script ran, but its results failed the automatic checks:\n"
+                           + findings_text(errors))
         ok = res.ok and problem is None
         for_llm = res.for_llm() + (f"\nPROBLEM: {problem}" if problem else "")
         attempt = state["attempts"] + 1
@@ -203,13 +218,15 @@ def build_graph(llm: LLMClient, sandbox: Sandbox, *, max_code_retries: int = 3,
             "timed_out": res.timed_out, "oom_killed": res.oom_killed,
             "duration_s": round(res.duration_s, 2), "code": state["code"],
             "stderr_tail": res.stderr[-2000:], "artifacts": res.artifacts,
+            "checks": as_dicts(findings),
         }
         update: dict[str, Any] = {
             "attempts": attempt, "history": [record],
             "last_result": {"ok": ok, "for_llm": for_llm, "output_dir": str(res.output_dir)},
         }
-        if metrics is not None:
+        if ok:  # only results that passed the checks become the run's metrics
             update["metrics"] = metrics
+            update["checks"] = as_dicts(findings)  # warnings that remain
         return update
 
     def summarize(state: AgentState) -> dict[str, Any]:
@@ -217,7 +234,9 @@ def build_graph(llm: LLMClient, sandbox: Sandbox, *, max_code_retries: int = 3,
             {"role": "system", "content": prompts.SUMMARY_SYSTEM},
             {"role": "user", "content": prompts.SUMMARY_USER.format(
                 goal=state["goal"], plan=json.dumps(state["plan"]),
-                metrics=json.dumps(state["metrics"], indent=1),
+                metrics=json.dumps({**state["metrics"],
+                                    "lift_over_baselines": lift_over_baselines(state["metrics"]),
+                                    "check_warnings": state.get("checks", [])}, indent=1),
                 warnings=json.dumps([w["code"] + ":" + str(w["column"])
                                      for w in state["profile"]["warnings"]]))},
         ], role="reporter")
