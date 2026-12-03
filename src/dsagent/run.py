@@ -154,8 +154,9 @@ def render_report(record: dict[str, Any], state: AgentState) -> str:
              f"**Goal:** {record['inputs']['goal']}  ",
              f"**Target:** `{record['inputs']['target']}`  ",
              f"**Status:** {record['status']}  ",
-             f"**Data:** `{Path(record['inputs']['data_path']).name}` "
-             f"(sha256 `{record['data']['sha256'][:12]}…`, {record['data']['n_rows']} rows)", ""]
+             (f"**Data:** `{Path(record['inputs']['data_path']).name}` "
+              f"(sha256 `{record['data']['sha256'][:12]}…`, {record['data']['n_rows']} rows)"),
+             ""]
     m = record.get("metrics")
     if m and isinstance(m.get("models"), dict):
         lines += [f"## Results ({m.get('metric')}, {m.get('cv_folds', '?')}-fold CV)", "",
