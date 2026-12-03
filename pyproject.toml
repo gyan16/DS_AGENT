@@ -16,7 +16,7 @@ dependencies = [
     "numpy",
     "scikit-learn",
     "lightgbm",
-    "openml",                       # dev and benchmark datasets
+    # dev and benchmark datasets
     "pyyaml",
     "typer",                        # CLI
     "rich",                         # readable terminal output

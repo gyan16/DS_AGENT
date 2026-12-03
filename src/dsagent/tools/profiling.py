@@ -24,9 +24,13 @@ TaskType = Literal["binary", "multiclass", "regression"]
 HIGH_MISSING = 0.4          # share of missing values worth flagging
 ID_UNIQUE_RATIO = 0.95      # near-unique column => likely an identifier
 HIGH_CARDINALITY = 50       # categorical levels before one-hot gets painful
-IMBALANCE_RATIO = 10        # majority / minority class
+IMBALANCE_RATIO = 3         # majority / minority class (3:1 => a constant guess scores 75% accuracy)
 LEAK_SCORE = 0.98           # single feature alone predicts the target this well => suspicious
 LEAK_SAMPLE_ROWS = 20_000   # cap rows for the leakage check (speed)
+REDUNDANT_MAX_LEVELS = 1000  # one-to-one check only for columns with at most this many values
+REDUNDANT_CORR = 0.999      # numeric columns this correlated carry the same information
+RARE_SHARE = 0.01           # isolated zeros/negatives: at most 1% of rows ...
+ZERO_GAP = 0.2              # ... and the smallest positive value is >= 20% of the median
 
 
 @dataclass
@@ -122,6 +126,61 @@ def single_feature_scores(df: pd.DataFrame, target: str, task: TaskType, seed: i
     return scores
 
 
+def redundant_pairs(df: pd.DataFrame, columns: dict[str, dict[str, Any]],
+                    exclude: set[str]) -> list[tuple[str, str, str]]:
+    """Pairs of columns that carry the same information.
+
+    - one-to-one: every value of A maps to exactly one value of B and back
+      (e.g. adult's `education` <-> `education-num`)
+    - numeric: |correlation| >= REDUNDANT_CORR
+    Returns (col_a, col_b, how).
+    """
+    usable = [c for c, p in columns.items()
+              if c not in exclude and p["kind"] not in ("constant", "empty", "free_text")]
+    pairs: list[tuple[str, str, str]] = []
+    small = [c for c in usable if 2 <= columns[c]["n_unique"] <= REDUNDANT_MAX_LEVELS]
+    for i, a in enumerate(small):
+        for b in small[i + 1:]:
+            if columns[a]["n_unique"] != columns[b]["n_unique"]:
+                continue
+            both = df[[a, b]].dropna()
+            if len(both) and len(both.drop_duplicates()) == columns[a]["n_unique"]:
+                pairs.append((a, b, "one-to-one"))
+    numeric = [c for c in usable if columns[c]["kind"] == "numeric"]
+    if len(numeric) > 1:
+        corr = df[numeric].corr().abs()
+        found = {frozenset(p[:2]) for p in pairs}
+        for i, a in enumerate(numeric):
+            for b in numeric[i + 1:]:
+                if corr.loc[a, b] >= REDUNDANT_CORR and frozenset((a, b)) not in found:
+                    pairs.append((a, b, f"correlation {corr.loc[a, b]:.4f}"))
+    return pairs
+
+
+def suspicious_values(s: pd.Series) -> str | None:
+    """Rare zeros or negatives in an otherwise clearly positive numeric column.
+
+    Typical causes: missing values recorded as 0, sensor/entry errors. Zero-heavy
+    columns (counts, capital gains) are left alone: they must be RARE and ISOLATED.
+    """
+    x = s.dropna()
+    if not pd.api.types.is_numeric_dtype(x) or pd.api.types.is_bool_dtype(x) or x.empty:
+        return None
+    n = len(x)
+    pos = x[x > 0]
+    if pos.empty:
+        return None
+    zeros, negs = int((x == 0).sum()), int((x < 0).sum())
+    msgs = []
+    if 0 < zeros <= RARE_SHARE * n and pos.min() >= ZERO_GAP * pos.median():
+        msgs.append(f"{zeros} rows are 0 while all other values are >= {pos.min():g}")
+    if 0 < negs <= RARE_SHARE * n and zeros + len(pos) >= (1 - RARE_SHARE) * n:
+        msgs.append(f"{negs} rows are negative in an otherwise non-negative column")
+    if not msgs:
+        return None
+    return "; ".join(msgs) + ". Likely missing values recorded as numbers, or entry errors"
+
+
 def profile_dataset(df: pd.DataFrame, target: str, seed: int = 0) -> dict[str, Any]:
     if target not in df.columns:
         raise KeyError(f"Target column {target!r} not in dataset")
@@ -148,9 +207,11 @@ def profile_dataset(df: pd.DataFrame, target: str, seed: int = 0) -> dict[str, A
         ratio = counts.max() / counts.min()
         target_info["imbalance_ratio"] = round(float(ratio), 2)
         if ratio >= IMBALANCE_RATIO:
+            majority_share = counts.max() / counts.sum()
             warnings.append(Warning("CLASS_IMBALANCE", "warning", target,
-                                    f"majority/minority = {ratio:.1f}; accuracy is a misleading metric, "
-                                    "prefer ROC-AUC / PR-AUC / F1 and stratified CV"))
+                                    f"majority/minority = {ratio:.1f}: always guessing the majority "
+                                    f"class already scores {majority_share:.0%} accuracy; prefer "
+                                    "ROC-AUC / PR-AUC / F1 / balanced accuracy and stratified CV"))
 
     # --- features
     target_words = {w for w in re.split(r"[^a-z0-9]+", target.lower()) if len(w) > 2}
@@ -178,6 +239,16 @@ def profile_dataset(df: pd.DataFrame, target: str, seed: int = 0) -> dict[str, A
         if target_words & col_words:
             warnings.append(Warning("LEAKAGE_NAME", "warning", col,
                                     f"name overlaps the target {target!r}; check it is known before the outcome"))
+        odd = suspicious_values(df[col]) if p["kind"] == "numeric" else None
+        if odd:
+            warnings.append(Warning("IMPOSSIBLE_VALUES", "warning", col, odd))
+
+    # --- columns that duplicate each other's information
+    skip = {target} | {w.column for w in warnings if w.code == "ID_LIKE" and w.column}
+    for a, b, how in redundant_pairs(df, columns, skip):
+        warnings.append(Warning("REDUNDANT_COLUMNS", "info", b,
+                                f"same information as {a!r} ({how}); keep one, duplicates "
+                                "double-count in linear models and blur importances"))
 
     # --- leakage: one feature predicting the target almost perfectly
     scores = single_feature_scores(df, target, task, seed)

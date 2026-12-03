@@ -81,3 +81,62 @@ def test_messy_business_data():
 def test_missing_target_column(cancer):
     with pytest.raises(KeyError):
         profile_dataset(cancer, "nope")
+
+
+# ---- checks added after profiling the real OpenML datasets ---------------------------
+
+def test_moderate_imbalance_is_flagged():
+    # adult-like 76/24 split (3.2:1): accuracy of always guessing the majority = 76%
+    y = np.array([0] * 760 + [1] * 240)
+    rng = np.random.default_rng(2)
+    df = pd.DataFrame({"x": rng.normal(size=1000), "y": y})
+    prof = profile_dataset(df, "y")
+    assert "CLASS_IMBALANCE" in warning_codes(prof, "y")
+    msg = next(w["message"] for w in prof["warnings"] if w["code"] == "CLASS_IMBALANCE")
+    assert "76%" in msg
+
+
+def test_balanced_enough_is_not_flagged(cancer):  # 63/37 split
+    assert "CLASS_IMBALANCE" not in warning_codes(profile_dataset(cancer, "target"))
+
+
+def test_redundant_columns():
+    rng = np.random.default_rng(3)
+    levels = ["HS-grad", "Bachelors", "Masters", "Doctorate"]
+    edu = rng.choice(levels, 1500)
+    df = pd.DataFrame({
+        "education": edu,
+        "education_num": [levels.index(e) + 9 for e in edu],   # same info, encoded
+        "income_k": (inc := rng.normal(50, 10, 1500)),
+        "income": inc * 1000,                                   # same info, rescaled (>1000 values: found by correlation)
+        "noise": rng.normal(size=1500),
+        "y": rng.integers(0, 2, 1500),
+    })
+    prof = profile_dataset(df, "y")
+    redundant = {w["column"]: w["message"] for w in prof["warnings"]
+                 if w["code"] == "REDUNDANT_COLUMNS"}
+    assert "one-to-one" in redundant["education_num"]
+    assert "correlation" in redundant["income"]
+    assert "noise" not in redundant and len(redundant) == 2
+
+
+def test_impossible_values():
+    rng = np.random.default_rng(4)
+    n = 2000
+    length = rng.uniform(3.7, 10.7, n)
+    length[:8] = 0                                 # diamonds-style impossible zeros
+    df = pd.DataFrame({
+        "length": length,
+        "capital_gain": np.where(rng.random(n) < 0.9, 0, rng.integers(100, 9999, n)),  # zero-heavy: fine
+        "visits": rng.integers(0, 5, n),            # zeros common: fine
+        "temperature": rng.normal(-5, 10, n),       # genuinely signed: fine
+        "price": rng.uniform(300, 900, n),
+    })
+    df.loc[:3, "price"] = -1                        # a few negative prices
+    prof = profile_dataset(df, "price")
+    flagged = {w["column"] for w in prof["warnings"] if w["code"] == "IMPOSSIBLE_VALUES"}
+    assert flagged == {"length"}                    # the target is not a feature check
+    df2 = df.rename(columns={"price": "cost"}).assign(y=rng.integers(0, 2, n))
+    flagged2 = {w["column"] for w in profile_dataset(df2, "y")["warnings"]
+                if w["code"] == "IMPOSSIBLE_VALUES"}
+    assert flagged2 == {"length", "cost"}
