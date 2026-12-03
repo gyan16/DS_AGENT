@@ -1,9 +1,10 @@
 # Which LLM each role uses. Switching to a paid provider later = edit this file only.
 # Names are LiteLLM model strings. Exact free-tier model names are confirmed when keys are created.
 default:
-  primary: gemini/gemini-flash-latest
+  primary: groq/openai/gpt-oss-120b
   fallbacks:
-    - groq/llama-3.3-70b-versatile
+    - groq/qwen/qwen3.8-27b
+    - gemini/gemini-flash-latest
 
 # Later (before deployment), for example:
 #   primary: anthropic/claude-sonnet-5-5
