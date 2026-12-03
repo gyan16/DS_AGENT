@@ -1,0 +1,39 @@
+[project]
+name = "dsagent"
+version = "0.1.0"
+description = "Autonomous data science agent for tabular ML, with a critic and an audit trail"
+readme = "README.md"
+requires-python = ">=3.11"
+# PROPOSED dependencies for weeks 1-2 - not installed until approved (see README).
+dependencies = [
+    "langgraph",                    # agent graph
+    "langgraph-checkpoint-sqlite",  # checkpointing / replay
+    "litellm",                      # one interface for Gemini, Groq, later Claude
+    "pydantic",                     # structured state and LLM outputs
+    "pydantic-settings",            # config from .env
+    "docker",                       # Python client for the sandbox
+    "pandas",
+    "numpy",
+    "scikit-learn",
+    "lightgbm",
+    "openml",                       # dev and benchmark datasets
+    "pyyaml",
+    "typer",                        # CLI
+    "rich",                         # readable terminal output
+]
+
+[dependency-groups]
+dev = ["pytest", "ruff"]
+
+[project.scripts]
+dsagent = "dsagent.cli:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dsagent"]
+
+[tool.ruff]
+line-length = 100

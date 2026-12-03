@@ -1,0 +1,16 @@
+# Decision log
+
+Every tool, API and architecture choice is recorded here after we discuss it.
+Format: date · decision · why · alternatives considered · status.
+
+| # | Date | Decision | Why | Alternatives | Status |
+|---|------|----------|-----|--------------|--------|
+| 1 | 2026-12-03 | Scope: tabular ML on messy business data; output is a validated model + audit trail | A project whose conclusions you can trust stands out; "CSV → charts" is too common | NLP / vision / time series (later) | ✅ Agreed |
+| 2 | 2026-12-03 | Language: **Python** | The whole ML stack (pandas, sklearn, LangGraph, AutoGluon) is Python | TypeScript | ✅ Agreed |
+| 3 | 2026-12-03 | Orchestration: **LangGraph from the start** | Checkpointing, `interrupt()` for human approval, graph grows from 1 agent to 6 | Plain loop first; Claude Agent SDK; CrewAI | ✅ Agreed |
+| 4 | 2026-12-03 | Sandbox: **Docker** (`--network none`, CPU/mem/pids/time limits) | Free; the most impressive piece | E2B (hosted, paid after credits); gVisor (can be added as Docker runtime later) | ✅ Agreed |
+| 5 | 2026-12-03 | LLMs: **free APIs during development**, choose a paid API before deployment | Keep API spend at $0 while building | Claude from day one | ✅ Agreed |
+| 6 | 2026-12-03 | Free provider: **Gemini (Google AI Studio) primary, Groq fallback**, all calls via **LiteLLM** | Strongest free tool-calling; switching to paid later is one config line | OpenRouter `:free` | 🟡 Proposed |
+| 7 | 2026-12-03 | **No Ollama** for agent reasoning | RTX 3050 has 4 GB VRAM: only ~3–4B models fit, and they are unreliable at tool calling; 7–8B models spill into RAM and get slow. Tests use LiteLLM mock responses instead, so they use no quota | Ollama with a 3B model for tests | 🟡 Proposed |
+| 8 | 2026-12-03 | Package manager: **uv** | Fast, lockfile for reproducibility | pip + venv, Poetry | 🟡 Proposed |
+| 9 | 2026-12-03 | Week 1–2 tools are plain Python functions behind one interface; wrapped as **MCP servers in weeks 3–4** | Get the loop working first; MCP adds a process boundary that's easier to add once tools are stable | MCP from day one | 🟡 Proposed |

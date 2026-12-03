@@ -1,0 +1,18 @@
+# Which LLM each role uses. Switching to a paid provider later = edit this file only.
+# Names are LiteLLM model strings. Exact free-tier model names are confirmed when keys are created.
+default:
+  primary: gemini/gemini-flash-latest
+  fallbacks:
+    - groq/llama-3.3-70b-versatile
+
+# Later (before deployment), for example:
+#   primary: anthropic/claude-sonnet-5-5
+#   critic:  anthropic/claude-opus-5-5
+
+budgets:
+  max_llm_calls_per_run: 40
+  max_tokens_per_run: 400000
+  max_code_retries: 3
+  sandbox_timeout_seconds: 120
+  sandbox_memory: 2g
+  sandbox_cpus: 2
