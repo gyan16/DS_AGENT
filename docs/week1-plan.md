@@ -16,9 +16,9 @@ errors, and saves a reproducible run record. No multi-agent split yet.
 
 | # | Task | Done when |
 |---|------|-----------|
-| 1 | Project setup: uv, config, `.env`, lint, pytest | `uv run pytest` passes |
-| 2 | **LLM layer** (`llm.py`): LiteLLM router, Gemini → Groq fallback, token/call counter, budget cap | Mocked test passes; one real call to Gemini works |
-| 3 | **Sandbox** (`sandbox/`): image with pandas/sklearn/lightgbm; runner with no network, CPU/mem/pids limits, timeout, read-only data mount, output dir | Test proves: network blocked, timeout kills, memory cap enforced |
+| 1 ✅ | Project setup: uv, config, `.env`, lint, pytest | `uv run pytest` passes |
+| 2 ✅ | **LLM layer** (`llm.py`): LiteLLM router, Gemini → Groq fallback, token/call counter, budget cap | Mocked test passes; one real call to Gemini works |
+| 3 ✅ | **Sandbox** (`sandbox/`): image with pandas/sklearn/lightgbm; runner with no network, CPU/mem/pids limits, timeout, read-only data mount, output dir | Test proves: network blocked, timeout kills, memory cap enforced |
 | 4 | **Profiling tool**: schema, missing values, cardinality, ID-like columns, target-leakage hints, class balance | JSON profile for 3 datasets |
 | 5 | **LangGraph loop**: state, nodes (plan, code, execute, reflect), SQLite checkpointer, retry ≤N then escalate | Agent finishes on a clean dataset |
 | 6 | **Human checkpoint**: `interrupt()` for plan approval | Run pauses, resumes after approval |
