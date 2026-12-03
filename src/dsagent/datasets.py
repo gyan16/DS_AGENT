@@ -65,7 +65,7 @@ def download(name: str, data_dir: Path = DATA_DIR, force: bool = False) -> Path:
         "openml_version": bunch.details.get("version"),
         "openml_url": f"https://www.openml.org/d/{spec.openml_id}",
         "license": bunch.details.get("licence"),
-        "n_rows": int(len(df)), "n_cols": int(df.shape[1]),
+        "n_rows": len(df), "n_cols": int(df.shape[1]),
         "sha256": hashlib.sha256(out.read_bytes()).hexdigest(),
     }
     (out.parent / "meta.json").write_text(json.dumps(meta, indent=1))
