@@ -5,7 +5,7 @@ A multi-agent system for tabular ML on messy business data. It produces a
 leakage, overfitting, wrong metrics and unsupported claims, and can send work
 back for fixes.
 
-**Status:** weeks 1–2, single-agent core loop (tasks 1–10 done; first real-LLM run pending). See `docs/week1-plan.md`.
+**Status:** weeks 1–2, single-agent core loop (tasks 1–10 done; first real-LLM run on `adult` passed 2026-12-03 on Groq `gpt-oss-120b`: LightGBM ROC-AUC 0.928). See `docs/week1-plan.md`.
 
 ## Architecture (target)
 Supervisor → Profiling → Features → Modeling → Critic (can reject → Modeling) → Report.
