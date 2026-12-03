@@ -62,9 +62,9 @@ def _kind(s: pd.Series) -> str:
 
 def infer_task_type(y: pd.Series) -> TaskType:
     y = y.dropna()
-    if pd.api.types.is_numeric_dtype(y) and not pd.api.types.is_bool_dtype(y):
-        if y.nunique() > 20 or not np.allclose(y, y.round()):
-            return "regression"
+    is_number = pd.api.types.is_numeric_dtype(y) and not pd.api.types.is_bool_dtype(y)
+    if is_number and (y.nunique() > 20 or not np.allclose(y, y.round())):
+        return "regression"
     return "binary" if y.nunique() == 2 else "multiclass"
 
 
