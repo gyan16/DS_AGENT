@@ -171,5 +171,27 @@ def replay(
     raise typer.Exit(0 if ok else 1)
 
 
+@app.command()
+def datasets(
+    download: bool = typer.Option(False, "--download", help="Download missing datasets"),
+    force: bool = typer.Option(False, "--force", help="Re-download even if present"),
+) -> None:
+    """List the development datasets (OpenML) and optionally download them to data/."""
+    from dsagent import datasets as ds
+
+    t = Table("Name", "OpenML id", "Target", "Task", "Status", "Why it's useful",
+              title="Development datasets")
+    for name, spec in ds.DATASETS.items():
+        if download:
+            with console.status(f"Downloading {name} from OpenML…"):
+                ds.download(name, force=force)
+        path = ds.csv_path(name)
+        status = "[green]downloaded[/green]" if path.exists() else "[dim]missing[/dim]"
+        t.add_row(name, str(spec.openml_id), spec.target, spec.task, status, spec.why)
+    console.print(t)
+    if not download:
+        console.print("Run [bold]dsagent datasets --download[/bold] to fetch missing ones.")
+
+
 if __name__ == "__main__":
     app()
