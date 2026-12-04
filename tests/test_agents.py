@@ -270,3 +270,13 @@ def test_llm_outage_fails_cleanly_with_a_record(csv_path, tmp_path, monkeypatch)
     assert out.status == "failed" and "No LLM could answer in critic" in out.state["error"]
     rec = json.loads((out.run_dir / "run.json").read_text())
     assert rec["status"] == "failed" and rec["final_code"] == "code/final.py"
+
+
+def test_missing_step_can_be_proven_by_quoting_a_warning():
+    issue = {"severity": "major", "category": "evaluation",
+             "problem": "duplicate rows are kept and can sit in train and validation folds",
+             "evidence": "52 duplicate rows (0.1%); can inflate CV scores", "fix": "drop them"}
+    kw = {"code": FIXED_CODE, "metrics": VALID_METRICS, "plan": None, "feature_spec": None}
+    assert assess({"issues": [issue]}, **kw)["blocking"] == []
+    warnings = '["DUPLICATE_ROWS (None): 52 duplicate rows (0.1%); can inflate CV scores"]'
+    assert assess({"issues": [issue]}, **kw, context=[warnings])["blocking"][0]["verified"]

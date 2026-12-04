@@ -116,9 +116,17 @@ _CODE_BLOCK = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.DOTALL)
 _JSON_BLOCK = re.compile(r"```(?:json)?\s*\n(.*?)```", re.DOTALL)
 
 
+_OPEN_FENCE = re.compile(r"^\s*```[\w+-]*[ \t]*\n?")
+_CLOSE_FENCE = re.compile(r"\n?```\s*$")
+
+
 def extract_code(text: str) -> str:
     m = _CODE_BLOCK.search(text)
-    return (m.group(1) if m else text).strip()
+    if m:
+        return m.group(1).strip()
+    # an unclosed (or truncated) fence: drop the fence lines instead of executing them
+    # (credit-g run of 2026-12-04: attempt 1 failed with SyntaxError on "```python")
+    return _CLOSE_FENCE.sub("", _OPEN_FENCE.sub("", text)).strip()
 
 
 def extract_json(text: str) -> dict[str, Any]:
@@ -336,20 +344,21 @@ def build_graph(llm: LLMClient, sandbox: Sandbox, *, max_code_retries: int = 3,
     def critic(state: AgentState) -> dict[str, Any]:
         rnd = state.get("critic_round", 0) + 1
         metrics = {**state["metrics"], "lift_over_baselines": lift_over_baselines(state["metrics"])}
+        warnings_text = json.dumps([f"{w['code']} ({w['column']}): {w['message']}"
+                                    for w in state["profile"]["warnings"]], indent=1)
+        rule_text = findings_text([Finding(**c) for c in state.get("checks", [])]) or "none"
         reply = ask([
             {"role": "system", "content": prompts.CRITIC_SYSTEM},
             {"role": "user", "content": prompts.CRITIC_USER.format(
                 plan=json.dumps(state["plan"], indent=1),
                 feature_spec=json.dumps(state["feature_spec"], indent=1),
-                warnings=json.dumps([f"{w['code']} ({w['column']}): {w['message']}"
-                                     for w in state["profile"]["warnings"]], indent=1),
-                rule_warnings=findings_text([Finding(**c) for c in state.get("checks", [])])
-                or "none",
+                warnings=warnings_text, rule_warnings=rule_text,
                 metrics=json.dumps(metrics, indent=1), code=state["final_code"],
                 round=rnd, max_rounds=max_critic_rounds + 1)},
         ], "critic")
         result = critic_agent.assess(_try_json(reply), code=state["final_code"], metrics=metrics,
-                                     plan=state.get("plan"), feature_spec=state.get("feature_spec"))
+                                     plan=state.get("plan"), feature_spec=state.get("feature_spec"),
+                                     context=[warnings_text, rule_text])
         revisions_done = rnd - 1
         revise = bool(result["blocking"]) and revisions_done < max_critic_rounds
         review = {

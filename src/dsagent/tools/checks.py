@@ -166,6 +166,9 @@ def check_metrics(metrics: dict[str, Any], profile: dict[str, Any],
     n_used, n_rows = metrics.get("n_rows_used"), profile["n_rows"]
     if isinstance(n_used, int) and n_used > n_rows:
         err("ROW_COUNT", f"n_rows_used={n_used} is more than the dataset's {n_rows} rows")
+    if "DUPLICATE_ROWS" in warning_codes and n_used == n_rows:
+        warn("DUPLICATES_KEPT", "the profile found duplicate rows but every row was used; "
+                                "copies can land in both train and validation folds")
     return out
 
 

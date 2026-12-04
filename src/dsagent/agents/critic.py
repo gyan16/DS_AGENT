@@ -4,7 +4,7 @@ The rule checks (tools/checks.py) already stopped anything that is exactly wrong
 Critic adds judgment: leakage hidden in preprocessing, plan steps that were skipped,
 overfitting, misleading evaluation. A free-tier model reviewing code will sometimes invent
 problems, so every issue must quote evidence that is found verbatim (ignoring whitespace and
-case) in the script, the metrics, the plan or the feature spec. Issues without verified
+case) in the script, the metrics, the plan, the feature spec or the warnings it was shown. Issues without verified
 evidence are kept in the record as "unverified" but can never send work back.
 """
 
@@ -43,8 +43,13 @@ def evidence_found(evidence: str, sources: list[str]) -> bool:
 
 
 def assess(raw: dict[str, Any] | None, *, code: str, metrics: dict[str, Any],
-           plan: dict[str, Any] | None, feature_spec: dict[str, Any] | None) -> dict[str, Any]:
+           plan: dict[str, Any] | None, feature_spec: dict[str, Any] | None,
+           context: list[str] | None = None) -> dict[str, Any]:
     """Verify the Critic's issues and decide whether they block.
+
+    `context`: other texts the Critic was shown and may quote (profile warnings, rule-check
+    warnings). An issue about a step the code is *missing* can't quote the code, so it
+    quotes the warning that calls for the step instead.
 
     Returns {"raw_verdict", "issues": [... with "verified"], "blocking": [...], "parse_error"}.
     """
@@ -53,7 +58,7 @@ def assess(raw: dict[str, Any] | None, *, code: str, metrics: dict[str, Any],
                 "parse_error": "the Critic's reply was not a JSON object"}
     sources = [code, json.dumps(metrics, indent=1), json.dumps(metrics),
                json.dumps(plan or {}, indent=1), json.dumps(feature_spec or {}, indent=1),
-               json.dumps(plan or {}), json.dumps(feature_spec or {})]
+               json.dumps(plan or {}), json.dumps(feature_spec or {}), *(context or [])]
     issues = []
     for item in raw.get("issues") or []:
         if not isinstance(item, dict):

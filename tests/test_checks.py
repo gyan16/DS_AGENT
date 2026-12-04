@@ -129,3 +129,12 @@ def test_unscaled_linear_baseline_is_an_error(profile):
                                   "make_pipeline(LogisticRegression(")
     unscaled = unscaled.replace("from sklearn.preprocessing import StandardScaler\n", "")
     assert [f.code for f in check_code(unscaled, profile)] == ["LINEAR_UNSCALED"]
+
+
+def test_duplicates_kept_warning(profile):
+    dup_profile = {**profile, "warnings": profile["warnings"] + [
+        {"code": "DUPLICATE_ROWS", "severity": "warning", "column": None, "message": "3 rows"}]}
+    kept = m(n_rows_used=profile["n_rows"])
+    assert "DUPLICATES_KEPT" in codes(kept, dup_profile, severity="warning")
+    assert "DUPLICATES_KEPT" not in codes(m(n_rows_used=profile["n_rows"] - 3), dup_profile,
+                                          severity="warning")

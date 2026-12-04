@@ -27,6 +27,8 @@ uv sync
 cp .env.example .env   # add free Gemini / Groq keys
 uv run pytest          # sandbox tests need Docker running
 ```
+Behind a TLS-intercepting proxy (e.g. a cloud dev box), set `DSAGENT_BUILD_CA=/path/to/ca.pem`
+so the sandbox image can be built.
 
 ## Usage
 ```bash

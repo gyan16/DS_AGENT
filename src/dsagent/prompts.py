@@ -42,6 +42,9 @@ concrete modeling plan for tabular ML. Respect every profile warning: exclude ID
 constant columns, never use features flagged LEAKAGE_SUSPECT, choose a metric that fits the
 task and class balance (not plain accuracy on imbalanced data), and always compare against
 simple baselines (a dummy model and a linear model) before a gradient-boosted model.
+The linear baseline always scales numeric features and one-hot encodes categoricals (an
+unscaled baseline is artificially weak). If the profile reports DUPLICATE_ROWS, drop exact
+duplicates before cross-validation so copies cannot sit in both train and validation folds.
 
 Only plan what one Python script can do inside an offline sandbox in about two minutes:
 cross-validated evaluation of the baselines and a LightGBM model (light tuning at most).
@@ -175,9 +178,12 @@ Look for, in this order:
 
 Only report an issue if you can say concretely how it makes the numbers wrong or
 misleading; standard correct practice (e.g. shuffled StratifiedKFold with a fixed
-random_state) is not an issue. Every issue MUST quote evidence: a short exact snippet (one line or less) copied from the
-script, the metrics JSON, the plan or the feature spec. Issues whose evidence cannot be found
-in those texts are discarded, so copy it exactly. Do not report style issues.
+random_state) is not an issue.
+
+Every issue MUST quote evidence: a short exact snippet (one line or less) copied from the
+script, the metrics JSON, the plan, the feature spec or the warnings above. For a step the
+script is missing, quote the warning or plan step that calls for it. Issues whose evidence
+cannot be found in those texts are discarded, so copy it exactly. Do not report style issues.
 
 Severity: "blocker" = the numbers cannot be trusted; "major" = a real gap that should be
 fixed before reporting; "minor" = worth noting, no rework needed.
@@ -215,8 +221,8 @@ Review round {round} of at most {max_rounds}."""
 
 SUMMARY_SYSTEM = """\
 You write a short, honest summary of a modeling run for a business reader.
-Only state numbers that appear in the metrics JSON or the profile facts, rounded to at most
-3 decimals. Do not claim statistical significance: no significance test was run.
+Only state numbers that appear in the metrics JSON or the profile facts, and round every
+score to 3 decimals (0.929, not 0.929907). Do not claim statistical significance: no significance test was run.
 Mention the baseline comparison, the chosen metric and why, which columns were excluded and
 why, the data warnings that were found and how they were handled (use
 "how_warnings_were_handled" in the profile facts: it is computed from what the code did, so
