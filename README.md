@@ -5,15 +5,21 @@ A multi-agent system for tabular ML on messy business data. It produces a
 leakage, overfitting, wrong metrics and unsupported claims, and can send work
 back for fixes.
 
-**Status:** weeks 1–2, single-agent core loop (tasks 1–10 done; first real-LLM run on `adult` passed 2026-12-03 on Groq `gpt-oss-120b`: LightGBM ROC-AUC 0.928). See `docs/week1-plan.md`.
+**Status:** weeks 3–4 done: supervisor + Profiling / Features / Modeling / Critic / Report agents, report claim checks, MCP servers. See `docs/week3-plan.md` (weeks 1–2: `docs/week1-plan.md`).
 
-## Architecture (target)
-Supervisor → Profiling → Features → Modeling → Critic (can reject → Modeling) → Report.
+## Architecture
+Supervisor → Profiling → Planner → (human approval) → Features → Modeling → Critic
+(can send back → Modeling) → Report.
 LangGraph with checkpointing; agent code runs in a Docker sandbox with no network.
+The Critic's issues only count when their quoted evidence is found in the code or results,
+and the report's numbers and claims are checked against the metrics before it is saved.
+The tools are also MCP servers (`dsagent mcp data|sandbox`).
 
 ## Docs
 - `docs/decisions.md` — every tool/API decision and why
-- `docs/week1-plan.md` — current phase
+- `docs/week3-plan.md` — weeks 3–4 (current)
+- `docs/week1-plan.md` — weeks 1–2
+- `docs/run-adult-20261203.pdf` — what the agent did on its first real run
 
 ## Setup
 ```bash
@@ -34,10 +40,18 @@ uv run dsagent profile data.csv --target churned
 uv run dsagent run data.csv --target churned
 uv run dsagent run data.csv --target churned --auto-approve   # skip the approval step
 
+# Same, but every tool call goes through the MCP servers (subprocesses)
+uv run dsagent run data.csv --target churned --tools mcp
+
+# Serve the tools to any MCP client (stdio)
+uv run dsagent mcp data --root ./data
+uv run dsagent mcp sandbox --root ./data
+
 # Re-run a finished run's final code on the same data; checks data hash and metrics match
 uv run dsagent replay runs/<run_id>
 ```
 
 Each run writes `runs/<run_id>/`: `run.json` (audit record: data hash, seed, versions,
-LLM usage, plan, approvals, every attempt), `code/attempt_N.py`, `code/final.py`,
+LLM usage, plan, approvals, feature spec, every attempt, Critic reviews, report claim checks,
+the supervisor's routing), `code/attempt_N.py`, `code/final.py`,
 `metrics.json`, `report.md`, `profile.json` and the LangGraph checkpoint.

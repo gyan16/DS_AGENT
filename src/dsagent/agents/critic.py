@@ -23,10 +23,23 @@ def _norm(text: str) -> str:
 
 
 def evidence_found(evidence: str, sources: list[str]) -> bool:
-    ev = _norm(evidence.strip().strip("`").strip())
-    if len(ev) < 4:  # "x", "cv" - too short to mean anything
+    """True if the quote appears in one source. A quote shortened with "..." counts when
+    every piece appears in that source, in order."""
+    pieces = [_norm(p.strip().strip("`").strip())
+              for p in re.split(r"\.\.\.|…", evidence)]
+    pieces = [p for p in pieces if p]
+    if not pieces or sum(len(p) for p in pieces) < 4:  # "x", "cv": too short to mean anything
         return False
-    return any(ev in _norm(s) for s in sources)
+    for source in map(_norm, sources):
+        pos = 0
+        for p in pieces:
+            pos = source.find(p, pos)
+            if pos == -1:
+                break
+            pos += len(p)
+        else:
+            return True
+    return False
 
 
 def assess(raw: dict[str, Any] | None, *, code: str, metrics: dict[str, Any],

@@ -99,12 +99,16 @@ def execute_run(*, data_path: Path, target: str, goal: str, llm: LLMClient, sand
                             require_approval=approver is not None, profiler=profiler,
                             routes=routes)
         config = {"configurable": {"thread_id": run_id}}
-        result = graph.invoke({"goal": goal, "data_path": str(data_path), "target": target},
-                              config)
-        while result.get("__interrupt__"):  # paused for a human decision
-            decision = approver(result["__interrupt__"][0].value)
-            result = graph.invoke(Command(resume=decision), config)
-        state: AgentState = graph.get_state(config).values
+        try:
+            result = graph.invoke({"goal": goal, "data_path": str(data_path), "target": target},
+                                  config)
+            while result.get("__interrupt__"):  # paused for a human decision
+                decision = approver(result["__interrupt__"][0].value)
+                result = graph.invoke(Command(resume=decision), config)
+            state: AgentState = graph.get_state(config).values
+        except Exception as exc:  # noqa: BLE001 - an unexpected crash still gets a record
+            state = {**graph.get_state(config).values, "status": "failed",
+                     "error": f"Run crashed: {type(exc).__name__}: {exc}"}
     finally:
         conn.close()
 

@@ -9,6 +9,9 @@ that class of problem exactly, so the Report agent can be asked to fix it:
                        the lift over baselines or the profile facts (at the shown precision)
 - SIGNIFICANCE_CLAIM   "statistically significant/meaningful" when no test was run
 - CONTRADICTS_PROFILE  "no (data) warnings/issues" when the profile raised warnings
+- CONTRADICTS_FACTS    says duplicates were not removed when the rows used show they were
+                       (the adult run of 2026-12-04 did exactly this: the reporter never sees
+                       the code, so `handling_facts` now tells it what was done)
 """
 
 from __future__ import annotations
@@ -27,6 +30,39 @@ _SIGNIFICANCE = re.compile(
     r"higher|lower|improv)|\bp\s*[<=]\s*0?\.\d", re.IGNORECASE)
 _NO_WARNINGS = re.compile(r"\bno\s+(data\s+)?(quality\s+)?(warnings?|issues|problems)\b"
                           r"(?!\s+(remain|were\s+left|left))", re.IGNORECASE)
+
+
+_NOT_DEDUPED = re.compile(
+    r"no\s+(explicit\s+)?de-?\s?duplication|duplicates?\s+(rows\s+)?(were|was|are)\s+not\s+"
+    r"removed|(did\s+not|didn't|without)\s+(remov\w*|drop\w*)\s+(the\s+)?duplicate|"
+    r"duplicates?\s+(were\s+)?(not|never)\s+(dropped|removed|handled)", re.IGNORECASE)
+
+
+def handling_facts(profile: dict[str, Any], metrics: dict[str, Any] | None,
+                   feature_spec: dict[str, Any] | None) -> dict[str, str]:
+    """How each profile warning was handled, computed from what the code reported."""
+    metrics = metrics or {}
+    used = set(metrics.get("features_used") or [])
+    dropped = {d["column"]: d["reason"] for d in (feature_spec or {}).get("drop", [])}
+    n_rows, n_used = profile.get("n_rows"), metrics.get("n_rows_used")
+    facts: dict[str, str] = {}
+    for w in profile.get("warnings", []):
+        code, col = w["code"], w.get("column")
+        key = f"{code}({col})" if col else code
+        if code == "DUPLICATE_ROWS" and isinstance(n_used, int) and isinstance(n_rows, int):
+            removed = n_rows - n_used
+            facts[key] = (f"{removed} rows removed before modeling ({n_rows} -> {n_used})"
+                          if removed > 0 else "no rows were removed; duplicates were kept")
+        elif code == "CLASS_IMBALANCE":
+            facts[key] = f"primary metric {metrics.get('metric')}, CV folds {metrics.get('cv_folds')}"
+        elif col:
+            if col in used:
+                facts[key] = f"column {col!r} was used as a feature"
+            elif col in dropped:
+                facts[key] = f"column {col!r} was not used ({dropped[col]})"
+            else:
+                facts[key] = f"column {col!r} was not used"
+    return facts
 
 
 def known_numbers(metrics: dict[str, Any] | None, profile: dict[str, Any] | None = None,
@@ -79,9 +115,10 @@ def _parse(match: re.Match) -> tuple[float, float, bool] | None:
 
 
 def check_report(text: str, metrics: dict[str, Any] | None, profile: dict[str, Any] | None,
-                 extra: dict[str, Any] | None = None) -> list[Finding]:
+                 extra: dict[str, Any] | None = None,
+                 facts: dict[str, str] | None = None) -> list[Finding]:
     out: list[Finding] = []
-    allowed = known_numbers(metrics, profile, extra)
+    allowed = known_numbers(metrics, profile, {**(extra or {}), "facts": facts or {}})
 
     def supported(value: float, tol: float, pct: bool) -> bool:
         # 92.8% may be 0.928; "2.3 points" may be a 0.023 lift; tolerances scale with it
@@ -112,4 +149,11 @@ def check_report(text: str, metrics: dict[str, Any] | None, profile: dict[str, A
             codes = ", ".join(w["code"] for w in warnings)
             out.append(Finding("CONTRADICTS_PROFILE", "warning",
                                f"says {m.group()!r} but the profile raised: {codes}"))
+
+    dup = (facts or {}).get("DUPLICATE_ROWS", "")
+    if "rows removed" in dup:
+        m = _NOT_DEDUPED.search(text)
+        if m:
+            out.append(Finding("CONTRADICTS_FACTS", "warning",
+                               f"says {m.group()!r} but {dup}"))
     return out

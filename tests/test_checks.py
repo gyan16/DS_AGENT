@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 from dsagent.graph import build_graph
-from dsagent.tools.checks import check_metrics, lift_over_baselines
+from dsagent.tools.checks import check_code, check_metrics, lift_over_baselines
 from dsagent.tools.profiling import profile_dataset
 from tests.test_approval import VALID_METRICS, MetricsSandbox
 from tests.test_graph import (  # noqa: F401
@@ -121,3 +121,11 @@ def test_overfitting_gap_and_missing_train_score(profile):
     no_train = copy.deepcopy(VALID_METRICS)
     del no_train["models"]["linear"]["train_mean"]
     assert "NO_TRAIN_SCORE" in codes(no_train, profile, severity="warning")
+
+
+def test_unscaled_linear_baseline_is_an_error(profile):
+    assert check_code(FIXED_CODE, profile) == []  # make_pipeline(StandardScaler(), ...)
+    unscaled = FIXED_CODE.replace("make_pipeline(StandardScaler(), LogisticRegression(",
+                                  "make_pipeline(LogisticRegression(")
+    unscaled = unscaled.replace("from sklearn.preprocessing import StandardScaler\n", "")
+    assert [f.code for f in check_code(unscaled, profile)] == ["LINEAR_UNSCALED"]

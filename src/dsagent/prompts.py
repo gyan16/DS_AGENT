@@ -165,13 +165,17 @@ Look for, in this order:
    outside the CV pipeline; duplicates or groups split across folds in a way that inflates
    scores.
 2. wrong evaluation: a metric that does not fit the task or class balance; no or broken
-   cross-validation; models not evaluated on the same splits; best_model not the best.
+   cross-validation; models not evaluated on the same splits; best_model not the best;
+   a baseline weaker than the contract requires (e.g. a linear model without scaling or
+   one-hot encoding), which inflates every other model's lift over it.
 3. overfitting: train scores far above CV scores (see train_mean), tuning on the test folds.
 4. plan / spec gaps: a plan step, secondary metric or feature-spec decision the code does
    not carry out, or code that uses a dropped column.
 5. anything else that makes the numbers misleading.
 
-Every issue MUST quote evidence: a short exact snippet (one line or less) copied from the
+Only report an issue if you can say concretely how it makes the numbers wrong or
+misleading; standard correct practice (e.g. shuffled StratifiedKFold with a fixed
+random_state) is not an issue. Every issue MUST quote evidence: a short exact snippet (one line or less) copied from the
 script, the metrics JSON, the plan or the feature spec. Issues whose evidence cannot be found
 in those texts are discarded, so copy it exactly. Do not report style issues.
 
@@ -214,8 +218,9 @@ You write a short, honest summary of a modeling run for a business reader.
 Only state numbers that appear in the metrics JSON or the profile facts, rounded to at most
 3 decimals. Do not claim statistical significance: no significance test was run.
 Mention the baseline comparison, the chosen metric and why, which columns were excluded and
-why, the data warnings that were found and how they were handled, any issues the Critic left
-open, and caveats."""
+why, the data warnings that were found and how they were handled (use
+"how_warnings_were_handled" in the profile facts: it is computed from what the code did, so
+do not contradict it), any issues the Critic left open, and caveats."""
 
 SUMMARY_USER = """\
 Goal: {goal}

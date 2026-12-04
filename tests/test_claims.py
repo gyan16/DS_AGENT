@@ -70,3 +70,23 @@ def test_significance_allowed_when_a_test_was_run():
     findings = check_report("The gain is statistically significant (p = 0.01).", metrics,
                             PROFILE, EXTRA)
     assert findings == []
+
+
+def test_dedup_contradiction_from_the_second_adult_run():
+    from dsagent.tools.claims import handling_facts
+
+    profile = {**PROFILE, "warnings": PROFILE["warnings"] + [
+        {"code": "REDUNDANT_COLUMNS", "severity": "info", "column": "education-num",
+         "message": "same information as 'education'"}]}
+    spec = {"drop": [{"column": "education-num", "reason": "forced: excluded by the plan"}]}
+    metrics = {**METRICS, "features_used": ["age", "education"]}
+    facts = handling_facts(profile, metrics, spec)
+    assert facts["DUPLICATE_ROWS"] == "52 rows removed before modeling (48842 -> 48790)"
+    assert "not used" in facts["REDUNDANT_COLUMNS(education-num)"]
+
+    # what the reporter wrote on 2026-12-04, although the code ran df.drop_duplicates()
+    text = ("| **Duplicate rows (≈ 0.1 %)** | No explicit de-duplication was applied in this run. |\n"
+            "* Performance optimism - because duplicates were not removed, AUCs may be high.")
+    found = check_report(text, metrics, profile, EXTRA, facts)
+    assert [f.code for f in found] == ["CONTRADICTS_FACTS"]
+    assert check_report("52 duplicate rows were removed.", metrics, profile, EXTRA, facts) == []

@@ -9,6 +9,7 @@ on top of these, it does not replace them.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
@@ -165,6 +166,30 @@ def check_metrics(metrics: dict[str, Any], profile: dict[str, Any],
     n_used, n_rows = metrics.get("n_rows_used"), profile["n_rows"]
     if isinstance(n_used, int) and n_used > n_rows:
         err("ROW_COUNT", f"n_rows_used={n_used} is more than the dataset's {n_rows} rows")
+    return out
+
+
+_SCALER = re.compile(r"StandardScaler|MinMaxScaler|RobustScaler|MaxAbsScaler|Normalizer\(|"
+                     r"QuantileTransformer|PowerTransformer|\bscale\(")
+_LINEAR = re.compile(r"LogisticRegression|RidgeClassifier|\bRidge\(|LinearRegression|"
+                     r"\bLasso\(|ElasticNet|SGDClassifier|SGDRegressor")
+
+
+def check_code(code: str, profile: dict[str, Any]) -> list[Finding]:
+    """Static checks on the script itself, for contract rules the metrics can't show.
+
+    LINEAR_UNSCALED: the linear baseline must scale numeric features. Unscaled features with
+    very different ranges cripple a linear model, which makes every other model's lift over
+    it look bigger than it is (found on the adult run of 2026-12-04: 0.887 vs 0.905).
+    """
+    out: list[Finding] = []
+    numeric = [c for c, p in profile.get("columns", {}).items()
+               if p.get("kind") == "numeric" and c != profile.get("target")]
+    if numeric and _LINEAR.search(code) and not _SCALER.search(code):
+        out.append(Finding("LINEAR_UNSCALED", "error",
+                           "the linear baseline has no scaling step (e.g. StandardScaler) for "
+                           f"numeric features such as {numeric[:3]}; an unscaled baseline is "
+                           "artificially weak and inflates the lift of other models"))
     return out
 
 

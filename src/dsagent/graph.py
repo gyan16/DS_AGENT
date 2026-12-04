@@ -36,16 +36,17 @@ from dsagent.agents import critic as critic_agent
 from dsagent.agents.features import normalize_spec
 from dsagent.agents.supervisor import decide
 from dsagent.config import ModelRoute
-from dsagent.llm import BudgetExceeded, LLMClient
+from dsagent.llm import AllModelsFailed, BudgetExceeded, LLMClient
 from dsagent.sandbox.runner import SandboxResult
 from dsagent.tools.checks import (
     Finding,
     as_dicts,
+    check_code,
     check_metrics,
     findings_text,
     lift_over_baselines,
 )
-from dsagent.tools.claims import check_report
+from dsagent.tools.claims import check_report, handling_facts
 from dsagent.tools.profiling import profile_dataset
 
 Status = Literal["running", "done", "failed", "budget_exceeded", "rejected"]
@@ -180,12 +181,15 @@ def build_graph(llm: LLMClient, sandbox: Sandbox, *, max_code_retries: int = 3,
         return _text(llm.complete(messages, role=role, route=routes.get(role)))
 
     def guarded(node):
-        """Turn a budget overrun inside a node into a clean stop."""
+        """Turn a budget overrun or an LLM outage inside a node into a clean stop."""
         def wrapper(state: AgentState) -> dict[str, Any]:
             try:
                 return node(state)
             except BudgetExceeded as exc:
                 return {"status": "budget_exceeded", "error": str(exc)}
+            except AllModelsFailed as exc:
+                return {"status": "failed",
+                        "error": f"No LLM could answer in {node.__name__}: {exc}"}
         wrapper.__name__ = node.__name__
         return wrapper
 
@@ -293,8 +297,9 @@ def build_graph(llm: LLMClient, sandbox: Sandbox, *, max_code_retries: int = 3,
                 problem = f"/output/metrics.json is not valid JSON: {exc}"
         findings: list[Finding] = []
         if metrics is not None:  # the code ran: now check WHAT it produced
-            findings = check_metrics(metrics, state["profile"], state.get("plan"),
-                                     state.get("feature_spec"))
+            findings = (check_code(state["code"], state["profile"])
+                        + check_metrics(metrics, state["profile"], state.get("plan"),
+                                        state.get("feature_spec")))
             errors = [f for f in findings if f.severity == "error"]
             if errors:
                 problem = ("The script ran, but its results failed the automatic checks:\n"
@@ -376,8 +381,6 @@ def build_graph(llm: LLMClient, sandbox: Sandbox, *, max_code_retries: int = 3,
             "revisions_requested": sum(r["decision"] == "revise" for r in reviews),
             "unresolved_issues": [{k: i[k] for k in ("severity", "category", "problem")}
                                   for i in unresolved],
-            "minor_notes": [i["problem"] for i in last_review.get("issues", [])
-                            if i["verified"] and i["severity"] == "minor"],
             "last_revision_failed": bool(state.get("revision_failed")),
         }
         messages = [
@@ -387,21 +390,24 @@ def build_graph(llm: LLMClient, sandbox: Sandbox, *, max_code_retries: int = 3,
                 feature_spec=json.dumps(state["feature_spec"]),
                 metrics=json.dumps({**metrics, "lift_over_baselines": lift,
                                     "check_warnings": state.get("checks", [])}, indent=1),
-                facts=json.dumps(profile_facts(state["profile"])),
+                facts=json.dumps({**profile_facts(state["profile"]),
+                                  "how_warnings_were_handled": handling_facts(
+                                      state["profile"], metrics, state["feature_spec"])}),
                 warnings=json.dumps([w["code"] + ":" + str(w["column"])
                                      for w in state["profile"]["warnings"]]),
                 critic=json.dumps(critic_summary))},
         ]
         summary = ask(messages, "reporter")
         extra = {"lift": lift}
-        findings = check_report(summary, metrics, state["profile"], extra)
+        facts = handling_facts(state["profile"], metrics, state["feature_spec"])
+        findings = check_report(summary, metrics, state["profile"], extra, facts)
         if findings:  # one rewrite with the exact problems; whatever remains is shown
             messages += [{"role": "assistant", "content": summary},
                          {"role": "user", "content": prompts.SUMMARY_REVISE.format(
                              findings=findings_text(findings))}]
             try:
                 summary = ask(messages, "reporter")
-                findings = check_report(summary, metrics, state["profile"], extra)
+                findings = check_report(summary, metrics, state["profile"], extra, facts)
             except BudgetExceeded:
                 pass  # keep the first summary; its findings are reported below it
         return {"summary": summary, "report_checks": as_dicts(findings), "status": "done"}
