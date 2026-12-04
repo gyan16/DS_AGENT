@@ -12,7 +12,8 @@ MSG = [{"role": "user", "content": "hi"}]
 
 def test_config_loads():
     cfg = load_config()
-    assert cfg.default.primary.startswith("gemini/")
+    assert cfg.default.primary.split("/")[0] in {"gemini", "groq", "anthropic"}
+    assert cfg.budgets.max_critic_rounds >= 1
     assert cfg.route_for("critic") == cfg.default  # no role override yet
 
 

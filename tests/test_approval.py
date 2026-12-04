@@ -8,15 +8,25 @@ from langgraph.types import Command
 
 from dsagent.graph import MAX_PLAN_REVISIONS, build_graph
 from dsagent.sandbox.runner import SandboxResult
-from tests.test_graph import FIXED_CODE, PLAN, SUMMARY, ScriptedLLM, csv_path, inputs  # noqa: F401
+from tests.test_graph import (  # noqa: F401
+    CRITIC_OK,
+    FEATURES,
+    FIXED_CODE,
+    PLAN,
+    SUMMARY,
+    ScriptedLLM,
+    csv_path,
+    inputs,
+)
 
 PLAN_V2 = json.dumps({**json.loads(PLAN), "metric": "pr_auc"})
 
 
 VALID_METRICS = {
     "metric": "roc_auc", "higher_is_better": True, "cv_folds": 5,
-    "models": {"dummy": {"mean": 0.5, "std": 0.0}, "linear": {"mean": 0.99, "std": 0.01},
-               "lightgbm": {"mean": 0.98, "std": 0.01}},
+    "models": {"dummy": {"mean": 0.5, "std": 0.0},
+               "linear": {"mean": 0.99, "std": 0.01, "train_mean": 0.995},
+               "lightgbm": {"mean": 0.98, "std": 0.01, "train_mean": 1.0}},
     "best_model": "linear", "n_rows_used": 569, "features_used": ["mean radius", "mean texture"],
 }
 
@@ -50,7 +60,7 @@ def test_needs_checkpointer(tmp_path):
 
 
 def test_pauses_for_approval_then_runs(csv_path, tmp_path):  # noqa: F811
-    llm = ScriptedLLM([PLAN, FIXED_CODE, SUMMARY])
+    llm = ScriptedLLM([PLAN, FEATURES, FIXED_CODE, CRITIC_OK, SUMMARY])
     graph, sandbox, cfg = make(llm, tmp_path)
 
     first = graph.invoke(inputs(csv_path), cfg)
@@ -67,7 +77,7 @@ def test_pauses_for_approval_then_runs(csv_path, tmp_path):  # noqa: F811
 
 
 def test_feedback_revises_the_plan(csv_path, tmp_path):  # noqa: F811
-    llm = ScriptedLLM([PLAN, PLAN_V2, FIXED_CODE, SUMMARY])
+    llm = ScriptedLLM([PLAN, PLAN_V2, FEATURES, FIXED_CODE, CRITIC_OK, SUMMARY])
     graph, _, cfg = make(llm, tmp_path)
 
     graph.invoke(inputs(csv_path), cfg)

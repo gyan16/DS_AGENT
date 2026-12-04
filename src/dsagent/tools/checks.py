@@ -45,8 +45,15 @@ def _norm_metric(name: str) -> tuple[str, bool]:
     return aliases.get(n, n), negated
 
 
+# Bounded "higher is better" metrics where a train-vs-CV gap is comparable across datasets.
+BOUNDED_METRICS = {"roc_auc", "roc_auc_ovr", "roc_auc_ovr_weighted", "pr_auc", "average_precision",
+                   "f1", "f1_macro", "f1_weighted", "balanced_accuracy", "accuracy", "r2"}
+OVERFIT_GAP = 0.10  # train score this far above the CV score -> warning
+
+
 def check_metrics(metrics: dict[str, Any], profile: dict[str, Any],
-                  plan: dict[str, Any] | None = None) -> list[Finding]:
+                  plan: dict[str, Any] | None = None,
+                  feature_spec: dict[str, Any] | None = None) -> list[Finding]:
     out: list[Finding] = []
 
     def err(code: str, msg: str) -> None:
@@ -135,6 +142,25 @@ def check_metrics(metrics: dict[str, Any], profile: dict[str, Any],
         excluded = set((plan or {}).get("exclude_columns") or [])
         for col in sorted(excluded & set(features)):
             err("PLAN_VIOLATION", f"{col!r} is in the plan's exclude_columns but was used")
+        if feature_spec:
+            dropped = {d["column"] for d in feature_spec.get("drop", [])}
+            for col in sorted((dropped & set(features)) - excluded):
+                err("SPEC_VIOLATION", f"{col!r} is dropped in the feature spec but was used")
+            unused = [c for c in feature_spec.get("use_columns", []) if c not in features]
+            if unused:
+                warn("SPEC_UNUSED", f"feature spec columns not in features_used: {unused}")
+
+    # --- overfitting: train score far above the CV score
+    if base in BOUNDED_METRICS and hib is True:
+        gaps = {k: v["train_mean"] - v["mean"] for k, v in models.items()
+                if isinstance(v.get("train_mean"), (int, float)) and k != "dummy"}
+        for name, gap in gaps.items():
+            if gap > OVERFIT_GAP:
+                warn("OVERFIT_GAP", f"{name}: train {models[name]['train_mean']:.3f} vs CV "
+                                    f"{models[name]['mean']:.3f} (gap {gap:.3f}); likely overfitting")
+        best = metrics.get("best_model")
+        if best in models and best != "dummy" and "train_mean" not in models[best]:
+            warn("NO_TRAIN_SCORE", f"no train_mean for {best!r}: overfitting cannot be checked")
 
     n_used, n_rows = metrics.get("n_rows_used"), profile["n_rows"]
     if isinstance(n_used, int) and n_used > n_rows:
