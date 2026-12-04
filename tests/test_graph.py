@@ -109,6 +109,8 @@ def inputs(csv_path: Path) -> dict:
 def test_extract_code_and_json():
     assert extract_code(FIXED_CODE).startswith("import json")
     assert extract_code("print(1)") == "print(1)"
+    assert extract_code("```python\nprint(1)\n") == "print(1)"  # unclosed fence
+    assert extract_code("```\nprint(1)```") == "print(1)"
     assert extract_json("Sure!\n```json\n{\"a\": 1}\n```")["a"] == 1
     assert extract_json('{"a": {"b": 2}}')["a"]["b"] == 2
 
