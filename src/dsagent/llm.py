@@ -3,12 +3,18 @@
 - Provider-neutral (LiteLLM), so switching from free APIs to Claude is a config change.
 - Falls back to the next model on rate limits / outages (free tiers hit these often).
 - Counts calls and tokens per run and stops at the budget (plan: "cost and step budgets").
+- When every model is rate-limited at once (free tiers limit tokens per minute), waits for
+  the window to reset and tries again, a bounded number of times.
+- A model that answers with an auth / not-found / permission error is skipped for the rest
+  of the run (a bad key on a fallback must not crash the run).
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,6 +32,27 @@ FALLBACK_ERRORS: tuple[type[Exception], ...] = (
     litellm.APIConnectionError,
     litellm.Timeout,
 )
+
+# Errors that mean "this model will never work in this run": skip it from now on.
+UNUSABLE_ERRORS: tuple[type[Exception], ...] = (
+    litellm.AuthenticationError,
+    litellm.NotFoundError,
+    litellm.PermissionDeniedError,
+)
+
+RATE_LIMIT_WAITS = 4          # times to wait for a rate-limit window before giving up
+MAX_WAIT_S = 65.0             # free tiers reset per minute
+_RETRY_IN = re.compile(r"try again in (?:(\d+)m)?([\d.]+)s", re.IGNORECASE)
+
+
+def suggested_wait(exc: Exception, attempt: int) -> float:
+    """Seconds to wait after a rate limit: the provider's hint if it gives one, else backoff."""
+    m = _RETRY_IN.search(str(exc))
+    if m:
+        wait = float(m.group(1) or 0) * 60 + float(m.group(2)) + 1.0
+    else:
+        wait = 10.0 * 2 ** attempt
+    return min(wait, MAX_WAIT_S)
 
 
 class BudgetExceeded(RuntimeError):
@@ -50,6 +77,8 @@ class UsageTracker:
     max_calls: int
     max_tokens: int
     calls: list[CallRecord] = field(default_factory=list)
+    rate_limit_wait_s: float = 0.0
+    skipped_models: dict[str, str] = field(default_factory=dict)  # model -> reason
 
     @property
     def total_tokens(self) -> int:
@@ -69,13 +98,17 @@ class UsageTracker:
             "calls": len(self.calls),
             "total_tokens": self.total_tokens,
             "calls_by_model": by_model,
+            "rate_limit_wait_s": round(self.rate_limit_wait_s, 1),
+            "skipped_models": self.skipped_models,
         }
 
 
 class LLMClient:
-    def __init__(self, route: ModelRoute, budgets: Budgets, **default_kwargs: Any) -> None:
+    def __init__(self, route: ModelRoute, budgets: Budgets, *,
+                 sleep: Callable[[float], None] = time.sleep, **default_kwargs: Any) -> None:
         self.route = route
         self.usage = UsageTracker(budgets.max_llm_calls_per_run, budgets.max_tokens_per_run)
+        self.sleep = sleep  # injectable so tests don't wait
         # e.g. mock_response="..." in tests, temperature, num_retries
         self.default_kwargs = default_kwargs
 
@@ -91,28 +124,48 @@ class LLMClient:
         """One chat completion, trying each model in the route in order."""
         self.usage.check()
         errors: list[str] = []
-        for model in (route or self.route).chain:
-            start = time.monotonic()
-            try:
-                response = litellm.completion(
-                    model=model,
-                    messages=messages,
-                    tools=tools,
-                    **{**self.default_kwargs, **kwargs},
+        for wait_round in range(RATE_LIMIT_WAITS + 1):
+            rate_limited: list[Exception] = []
+            for model in (route or self.route).chain:
+                if model in self.usage.skipped_models:
+                    continue
+                start = time.monotonic()
+                try:
+                    response = litellm.completion(
+                        model=model,
+                        messages=messages,
+                        tools=tools,
+                        **{**self.default_kwargs, **kwargs},
+                    )
+                except UNUSABLE_ERRORS as exc:
+                    log.warning("Model %s unusable (%s); skipping it for this run", model,
+                                type(exc).__name__)
+                    self.usage.skipped_models[model] = f"{type(exc).__name__}: {str(exc)[:200]}"
+                    errors.append(f"{model}: {type(exc).__name__}")
+                    continue
+                except FALLBACK_ERRORS as exc:
+                    log.warning("Model %s unavailable (%s); trying next", model,
+                                type(exc).__name__)
+                    errors.append(f"{model}: {type(exc).__name__}: {str(exc)[:300]}")
+                    if isinstance(exc, litellm.RateLimitError):
+                        rate_limited.append(exc)
+                    continue
+                usage = getattr(response, "usage", None)
+                self.usage.calls.append(
+                    CallRecord(
+                        model=model,
+                        prompt_tokens=getattr(usage, "prompt_tokens", 0) or 0,
+                        completion_tokens=getattr(usage, "completion_tokens", 0) or 0,
+                        latency_s=round(time.monotonic() - start, 3),
+                        role=role,
+                    )
                 )
-            except FALLBACK_ERRORS as exc:
-                log.warning("Model %s unavailable (%s); trying next", model, type(exc).__name__)
-                errors.append(f"{model}: {type(exc).__name__}: {exc}")
-                continue
-            usage = getattr(response, "usage", None)
-            self.usage.calls.append(
-                CallRecord(
-                    model=model,
-                    prompt_tokens=getattr(usage, "prompt_tokens", 0) or 0,
-                    completion_tokens=getattr(usage, "completion_tokens", 0) or 0,
-                    latency_s=round(time.monotonic() - start, 3),
-                    role=role,
-                )
-            )
-            return response
-        raise AllModelsFailed("; ".join(errors))
+                return response
+            # nothing answered: wait only if a usable model was rate-limited
+            if not rate_limited or wait_round == RATE_LIMIT_WAITS:
+                break
+            wait = min(suggested_wait(e, wait_round) for e in rate_limited)
+            log.warning("All models busy; waiting %.0fs for the rate limit to reset", wait)
+            self.usage.rate_limit_wait_s += wait
+            self.sleep(wait)
+        raise AllModelsFailed("; ".join(errors[-6:]))

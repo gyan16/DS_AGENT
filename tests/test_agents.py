@@ -87,6 +87,9 @@ def test_evidence_must_be_found_verbatim():
     assert evidence_found("`scaler.fit(X)`", [code])
     assert not evidence_found("scaler.fit(X_full)", [code])
     assert not evidence_found("X", [code])  # too short to count
+    # shortened with "...": every piece must appear, in order, in one source
+    assert evidence_found("pipe = make_pipeline(...LogisticRegression())", [code])
+    assert not evidence_found("LogisticRegression() ... pipe = make_pipeline(", [code])
 
 
 def test_assess_only_verified_major_issues_block():
@@ -250,3 +253,20 @@ def test_failed_sandbox_result_type():
     r = SandboxResult(exit_code=0, stdout="", stderr="", timed_out=False, oom_killed=False,
                       duration_s=0.0, output_dir=__import__("pathlib").Path("."))
     assert r.ok
+
+
+def test_llm_outage_fails_cleanly_with_a_record(csv_path, tmp_path, monkeypatch):  # noqa: F811
+    from dsagent.llm import AllModelsFailed
+
+    class DownAfterCode(ScriptedLLM):
+        def complete(self, messages, **kwargs):
+            if kwargs.get("role") == "critic":
+                raise AllModelsFailed("groq/a: RateLimitError")
+            return super().complete(messages, **kwargs)
+
+    out = execute_run(data_path=csv_path, target="target", goal="g",
+                      llm=DownAfterCode([PLAN, FEATURES, FIXED_CODE]),
+                      sandbox=MetricsSandbox(tmp_path), runs_dir=tmp_path / "runs")
+    assert out.status == "failed" and "No LLM could answer in critic" in out.state["error"]
+    rec = json.loads((out.run_dir / "run.json").read_text())
+    assert rec["status"] == "failed" and rec["final_code"] == "code/final.py"

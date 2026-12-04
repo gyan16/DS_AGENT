@@ -44,8 +44,56 @@ def test_all_models_failed(monkeypatch):
         raise litellm.RateLimitError("quota", llm_provider="x", model=model)
 
     monkeypatch.setattr(litellm, "completion", fake)
+    waits = []
+    client = LLMClient(ROUTE, Budgets(), sleep=waits.append)
     with pytest.raises(AllModelsFailed):
-        LLMClient(ROUTE, Budgets()).complete(MSG)
+        client.complete(MSG)
+    assert len(waits) == 4  # waited for the rate limit a bounded number of times
+    assert client.usage.summary()["rate_limit_wait_s"] == sum(waits)
+
+
+def test_waits_for_rate_limit_then_succeeds(monkeypatch):
+    real, calls = litellm.completion, []
+
+    def fake(model, **kw):
+        calls.append(model)
+        if len(calls) <= 2:  # both models busy on the first pass
+            raise litellm.RateLimitError("Rate limit reached. Please try again in 7.5s.",
+                                         llm_provider="groq", model=model)
+        return real(model=model, mock_response="ok", **kw)
+
+    monkeypatch.setattr(litellm, "completion", fake)
+    waits = []
+    client = LLMClient(ROUTE, Budgets(), sleep=waits.append)
+    assert client.complete(MSG).choices[0].message.content == "ok"
+    assert waits == [8.5] and calls == ["gemini/primary-model", "groq/fallback-model",
+                                        "gemini/primary-model"]
+
+
+def test_bad_key_model_is_skipped_for_the_run(monkeypatch):
+    real, calls = litellm.completion, []
+
+    def fake(model, **kw):
+        calls.append(model)
+        if model.startswith("gemini/"):
+            raise litellm.AuthenticationError("API key not valid", llm_provider="gemini",
+                                              model=model)
+        return real(model=model, mock_response="from groq", **kw)
+
+    monkeypatch.setattr(litellm, "completion", fake)
+    client = LLMClient(ROUTE, Budgets())
+    client.complete(MSG)
+    client.complete(MSG)
+    assert calls == ["gemini/primary-model", "groq/fallback-model", "groq/fallback-model"]
+    assert "gemini/primary-model" in client.usage.summary()["skipped_models"]
+
+
+def test_suggested_wait():
+    from dsagent.llm import suggested_wait
+
+    assert suggested_wait(Exception("Please try again in 1m2.5s."), 0) == 63.5
+    assert suggested_wait(Exception("slow down"), 1) == 20.0
+    assert suggested_wait(Exception("try again in 10m0s"), 0) == 65.0
 
 
 def test_call_budget_stops_run():
