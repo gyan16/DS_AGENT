@@ -7,6 +7,8 @@ import pytest
 from dsagent.run import execute_run, replay_run
 from tests.test_graph import (  # noqa: F401
     BUGGY_CODE,
+    CRITIC_OK,
+    FEATURES,
     FIXED_CODE,
     PLAN,
     SUMMARY,
@@ -32,7 +34,8 @@ def test_record_and_exact_replay(csv_path, tmp_path):  # noqa: F811
         return {"approved": True}
 
     out = execute_run(data_path=csv_path, target="target", goal=GOAL,
-                      llm=ScriptedLLM([PLAN, BUGGY_CODE, FIXED_CODE, SUMMARY]),
+                      llm=ScriptedLLM([PLAN, FEATURES, BUGGY_CODE, FIXED_CODE, CRITIC_OK,
+                                        SUMMARY]),
                       sandbox=sandbox, runs_dir=tmp_path / "runs", approver=approver)
 
     assert out.status == "done" and len(decisions) == 1
@@ -45,7 +48,9 @@ def test_record_and_exact_replay(csv_path, tmp_path):  # noqa: F811
     rec = json.loads((d / "run.json").read_text())
     assert rec["status"] == "done" and rec["seed"] == 42
     assert len(rec["data"]["sha256"]) == 64 and rec["data"]["n_rows"] == 569
-    assert rec["llm"]["calls"] == 4 and len(rec["llm"]["calls_detail"]) == 4
+    assert rec["llm"]["calls"] == 6 and len(rec["llm"]["calls_detail"]) == 6
+    assert rec["final_attempt"] == 2 and rec["critic_reviews"][0]["decision"] == "accept"
+    assert rec["routing"][0]["to"] == "profiling" and rec["feature_spec"]["use_columns"]
     assert rec["sandbox"]["image_id"].startswith("sha256:")
     assert rec["sandbox"]["limits"]["network"] == "none"
     assert rec["host_versions"]["lightgbm"]
@@ -68,7 +73,7 @@ def test_record_and_exact_replay(csv_path, tmp_path):  # noqa: F811
 
 def test_failed_run_still_recorded(csv_path, tmp_path):  # noqa: F811
     out = execute_run(data_path=csv_path, target="target", goal=GOAL,
-                      llm=ScriptedLLM([PLAN, FIXED_CODE, FIXED_CODE]),
+                      llm=ScriptedLLM([PLAN, FEATURES, FIXED_CODE, FIXED_CODE]),
                       sandbox=AlwaysFailingSandbox(tmp_path), runs_dir=tmp_path / "runs",
                       max_code_retries=1)
     assert out.status == "failed"

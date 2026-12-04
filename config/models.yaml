@@ -6,6 +6,11 @@ default:
     - groq/qwen/qwen3.8-27b
     - gemini/gemini-flash-latest
 
+# Per-role overrides go under `roles:` (e.g. a stronger model for the critic):
+# roles:
+#   critic:
+#     primary: groq/openai/gpt-oss-120b
+
 # Later (before deployment), for example:
 #   primary: anthropic/claude-sonnet-5-5
 #   critic:  anthropic/claude-opus-5-5
@@ -14,6 +19,7 @@ budgets:
   max_llm_calls_per_run: 40
   max_tokens_per_run: 400000
   max_code_retries: 3
+  max_critic_rounds: 2
   sandbox_timeout_seconds: 120
   sandbox_memory: 2g
   sandbox_cpus: 2

@@ -25,6 +25,7 @@ class Budgets(BaseModel):
     max_llm_calls_per_run: int = 40
     max_tokens_per_run: int = 400_000
     max_code_retries: int = 3
+    max_critic_rounds: int = 2      # times the Critic may send work back to Modeling
     sandbox_timeout_seconds: int = 120
     sandbox_memory: str = "2g"
     sandbox_cpus: float = 2

@@ -1,4 +1,4 @@
-"""Command line: `dsagent run | profile | replay`."""
+"""Command line: `dsagent run | profile | replay | datasets | mcp`."""
 
 from __future__ import annotations
 
@@ -42,6 +42,16 @@ def make_sandbox(cfg: AppConfig):
     with console.status("Preparing the sandbox image (first time can take a few minutes)…"):
         sandbox.ensure_image()
     return sandbox
+
+
+def make_mcp_tools(cfg: AppConfig, root: Path):
+    """Start the data + sandbox MCP servers as subprocesses and connect to them."""
+    from dsagent.mcp_servers.client import McpTools, stdio_servers
+
+    make_sandbox(cfg)  # build the image here, not inside the server's first tool call
+    b = cfg.budgets
+    return McpTools(stdio_servers(root, timeout_s=b.sandbox_timeout_seconds,
+                                  memory=b.sandbox_memory, cpus=b.sandbox_cpus))
 
 
 # ---- helpers --------------------------------------------------------------------------
@@ -105,16 +115,33 @@ def run(
     runs_dir: Path = typer.Option(Path("runs"), "--runs-dir"),
     max_retries: int | None = typer.Option(None, "--max-retries",
                                            help="Code fix attempts (default from config)"),
+    critic_rounds: int | None = typer.Option(None, "--critic-rounds",
+                                             help="Times the Critic may send work back "
+                                                  "(default from config)"),
+    tools: str = typer.Option("local", "--tools",
+                              help="local: call tools in-process; mcp: through the MCP servers"),
 ) -> None:
-    """Run the agent on a CSV: profile → plan → (approve) → code → sandbox → report."""
+    """Run the agents on a CSV: profile → plan → (approve) → features → code → sandbox →
+    critic → report."""
+    if tools not in ("local", "mcp"):
+        raise typer.BadParameter("--tools must be 'local' or 'mcp'")
     _load_env()
     cfg = load_config()
     _check_keys(cfg)
-    outcome = execute_run(
-        data_path=data, target=target, goal=goal, llm=make_llm(cfg), sandbox=make_sandbox(cfg),
-        runs_dir=runs_dir, approver=None if auto_approve else interactive_approver,
-        max_code_retries=max_retries if max_retries is not None else cfg.budgets.max_code_retries,
-    )
+    kwargs: dict[str, Any] = {
+        "data_path": data, "target": target, "goal": goal, "llm": make_llm(cfg),
+        "runs_dir": runs_dir, "approver": None if auto_approve else interactive_approver,
+        "max_code_retries": (max_retries if max_retries is not None
+                             else cfg.budgets.max_code_retries),
+        "max_critic_rounds": (critic_rounds if critic_rounds is not None
+                              else cfg.budgets.max_critic_rounds),
+        "routes": cfg.roles, "tools": tools,
+    }
+    if tools == "mcp":
+        with make_mcp_tools(cfg, data.resolve().parent) as mcp_tools:
+            outcome = execute_run(sandbox=mcp_tools, profiler=mcp_tools.profile, **kwargs)
+    else:
+        outcome = execute_run(sandbox=make_sandbox(cfg), **kwargs)
     state = outcome.state
     style = "green" if outcome.status == "done" else "red"
     console.print(Panel(f"Status: [{style}]{outcome.status}[/{style}]\n"
@@ -122,8 +149,16 @@ def run(
                         f"Report: {outcome.run_dir / 'report.md'}", title="dsagent run"))
     if state.get("metrics"):
         console.print(_metrics_table(state["metrics"]))
+    for review in state.get("critic_reviews", []):
+        verified = [i for i in review["issues"] if i["verified"]]
+        console.print(f"Critic round {review['round']}: [bold]{review['decision']}[/bold] "
+                      f"({len(verified)} verified issue(s))")
+        for i in verified:
+            console.print(f"  [{i['severity']}] {i['problem']}")
     if state.get("summary"):
         console.print(Panel(state["summary"], title="Summary"))
+    for c in state.get("report_checks", []):
+        console.print(f"[yellow]Unverified claim ({c['code']}): {c['message']}[/yellow]")
     if state.get("error"):
         console.print(f"[red]{state['error'][-1500:]}[/red]")
     raise typer.Exit(0 if outcome.status == "done" else 1)
@@ -191,6 +226,22 @@ def datasets(
     console.print(t)
     if not download:
         console.print("Run [bold]dsagent datasets --download[/bold] to fetch missing ones.")
+
+
+@app.command()
+def mcp(
+    server: str = typer.Argument(..., help="data | sandbox"),
+    root: Path = typer.Option(Path.cwd(), "--root",
+                              help="Only files under this directory can be read or mounted"),
+) -> None:
+    """Serve the agent's tools as an MCP server on stdio (for Claude Code, IDEs, ...)."""
+    from dsagent.mcp_servers.__main__ import serve
+
+    if server not in ("data", "sandbox"):
+        raise typer.BadParameter("server must be 'data' or 'sandbox'")
+    b = load_config().budgets
+    serve(server, root, timeout_s=b.sandbox_timeout_seconds, memory=b.sandbox_memory,
+          cpus=b.sandbox_cpus)
 
 
 if __name__ == "__main__":

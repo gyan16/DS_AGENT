@@ -2,7 +2,8 @@
 
 runs/<run_id>/
     run.json          inputs, data hash, seed, models + LLM usage, sandbox image, plan,
-                      approvals, attempts, metrics, status   <- the audit record
+                      approvals, feature spec, attempts, critic reviews, report claim
+                      checks, supervisor routing trace, metrics, status   <- the audit record
     profile.json      full dataset profile
     code/attempt_N.py every script the agent executed, in order
     code/final.py     the script that produced the metrics (if any)
@@ -32,7 +33,8 @@ from typing import Any
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
-from dsagent.graph import AgentState, Sandbox, build_graph
+from dsagent.config import ModelRoute
+from dsagent.graph import AgentState, Profiler, Sandbox, build_graph, local_profiler
 from dsagent.llm import LLMClient
 from dsagent.tools.checks import lift_over_baselines
 
@@ -80,7 +82,9 @@ def new_run_id() -> str:
 
 def execute_run(*, data_path: Path, target: str, goal: str, llm: LLMClient, sandbox: Sandbox,
                 runs_dir: Path = Path("runs"), approver: Approver | None = None,
-                max_code_retries: int = 3, run_id: str | None = None) -> RunOutcome:
+                max_code_retries: int = 3, max_critic_rounds: int = 2,
+                profiler: Profiler = local_profiler, routes: dict[str, ModelRoute] | None = None,
+                tools: str = "local", run_id: str | None = None) -> RunOutcome:
     """Run the agent and write runs/<run_id>/. With an approver, pause for plan approval."""
     data_path = Path(data_path).resolve()
     run_id = run_id or new_run_id()
@@ -91,7 +95,9 @@ def execute_run(*, data_path: Path, target: str, goal: str, llm: LLMClient, sand
     conn = sqlite3.connect(run_dir / "checkpoint.sqlite", check_same_thread=False)
     try:
         graph = build_graph(llm, sandbox, max_code_retries=max_code_retries,
-                            checkpointer=SqliteSaver(conn), require_approval=approver is not None)
+                            max_critic_rounds=max_critic_rounds, checkpointer=SqliteSaver(conn),
+                            require_approval=approver is not None, profiler=profiler,
+                            routes=routes)
         config = {"configurable": {"thread_id": run_id}}
         result = graph.invoke({"goal": goal, "data_path": str(data_path), "target": target},
                               config)
@@ -103,21 +109,24 @@ def execute_run(*, data_path: Path, target: str, goal: str, llm: LLMClient, sand
         conn.close()
 
     write_record(run_dir, run_id=run_id, state=state, llm=llm, sandbox=sandbox,
-                 data_path=data_path, started=started)
+                 data_path=data_path, started=started, tools=tools)
     return RunOutcome(run_id, run_dir, state)
 
 
 def write_record(run_dir: Path, *, run_id: str, state: AgentState, llm: LLMClient,
-                 sandbox: Sandbox, data_path: Path, started: datetime) -> None:
+                 sandbox: Sandbox, data_path: Path, started: datetime,
+                 tools: str = "local") -> None:
     code_dir = run_dir / "code"
     code_dir.mkdir(exist_ok=True)
     history = state.get("history", [])
     for h in history:
         (code_dir / f"attempt_{h['attempt']}.py").write_text(h["code"])
-    final_ok = history and history[-1]["ok"]
+    # final.py = the script whose results were accepted (the last attempt can be a failed
+    # Critic-requested revision, in which case the earlier accepted script stands)
+    final_ok = bool(state.get("final_code"))
     if final_ok:
-        (code_dir / "final.py").write_text(history[-1]["code"])
-        src = Path(state["last_result"]["output_dir"]) / "metrics.json"
+        (code_dir / "final.py").write_text(state["final_code"])
+        src = Path(state["final_output_dir"]) / "metrics.json"
         if src.exists():
             shutil.copy(src, run_dir / "metrics.json")
 
@@ -139,11 +148,18 @@ def write_record(run_dir: Path, *, run_id: str, state: AgentState, llm: LLMClien
         "llm": {"route": llm.route.chain, **llm.usage.summary(),
                 "calls_detail": [asdict(c) for c in llm.usage.calls]},
         "sandbox": describe() if describe else {"type": type(sandbox).__name__},
+        "tools": tools,
         "host_versions": _versions(),
         "plan": state.get("plan"),
         "approvals": state.get("approvals", []),
+        "feature_spec": state.get("feature_spec"),
         "attempts": [{k: v for k, v in h.items() if k != "code"} for h in history],
         "final_code": "code/final.py" if final_ok else None,
+        "final_attempt": state.get("final_attempt"),
+        "critic_reviews": state.get("critic_reviews", []),
+        "revision_failed": bool(state.get("revision_failed")),
+        "report_checks": state.get("report_checks", []),
+        "routing": state.get("trace", []),
         "metrics": state.get("metrics"),
         "lift_over_baselines": lift_over_baselines(state["metrics"])
         if state.get("metrics") else None,
@@ -180,6 +196,36 @@ def render_report(record: dict[str, Any], state: AgentState) -> str:
         lines.append("")
     if state.get("summary"):
         lines += ["## Summary", "", state["summary"], ""]
+    if record.get("report_checks"):
+        lines += ["## Claims the checker could not verify", "",
+                  ("_The summary above was written by an LLM; these statements in it are not "
+                   "supported by the metrics or profile._"), ""]
+        lines += [f"- **{c['code']}**: {c['message']}" for c in record["report_checks"]]
+        lines.append("")
+    reviews = record.get("critic_reviews") or []
+    if reviews:
+        lines += ["## Critic", ""]
+        for r in reviews:
+            verified = [i for i in r["issues"] if i["verified"]]
+            lines.append(f"- Round {r['round']} (attempt {r['attempt']}): **{r['decision']}**, "
+                         f"{len(verified)} verified issue(s), "
+                         f"{len(r['issues']) - len(verified)} discarded for missing evidence"
+                         + (f"; reply unreadable: {r['parse_error']}" if r.get("parse_error")
+                            else ""))
+            for i in verified:
+                lines.append(f"  - [{i['severity']}/{i['category']}] {i['problem']}")
+        if record.get("revision_failed"):
+            lines.append("- The last requested revision failed to run; the results above are "
+                         "from the previously reviewed script, and its issues remain open.")
+        lines.append("")
+    spec = record.get("feature_spec")
+    if spec:
+        lines += ["## Features", "", f"- Used ({len(spec['use_columns'])}): "
+                  + ", ".join(f"`{c}`" for c in spec["use_columns"])]
+        lines += [f"- Dropped `{d['column']}`: {d['reason']}" for d in spec["drop"]]
+        lines += [f"- Derived `{d['name']}` = {d.get('formula', '?')}" for d in spec["derived"]]
+        lines += [f"- Enforced: {e}" for e in spec.get("enforced", [])]
+        lines.append("")
     warnings = state.get("profile", {}).get("warnings", [])
     if warnings:
         lines += ["## Data warnings", ""]
@@ -189,7 +235,10 @@ def render_report(record: dict[str, Any], state: AgentState) -> str:
         lines += ["## Error", "", "```", record["error"][-2000:], "```", ""]
     llm = record["llm"]
     lines += ["## Run facts", "",
-              f"- Code attempts: {len(record['attempts'])}",
+              f"- Code attempts: {len(record['attempts'])}"
+              + (f" (accepted: attempt {record['final_attempt']})" if record.get("final_attempt")
+                 else ""),
+              "- Agent route: " + " → ".join(t["to"] for t in record.get("routing", [])),
               f"- LLM calls: {llm['calls']} ({llm['total_tokens']} tokens) via {llm['calls_by_model']}",
               f"- Seed: {record['seed']}",
               f"- Final code: `{record['final_code']}`" if record["final_code"] else "- No successful code",

@@ -9,7 +9,16 @@ from dsagent.graph import build_graph
 from dsagent.tools.checks import check_metrics, lift_over_baselines
 from dsagent.tools.profiling import profile_dataset
 from tests.test_approval import VALID_METRICS, MetricsSandbox
-from tests.test_graph import FIXED_CODE, PLAN, SUMMARY, ScriptedLLM, csv_path, inputs  # noqa: F401
+from tests.test_graph import (  # noqa: F401
+    CRITIC_OK,
+    FEATURES,
+    FIXED_CODE,
+    PLAN,
+    SUMMARY,
+    ScriptedLLM,
+    csv_path,
+    inputs,
+)
 
 
 @pytest.fixture
@@ -17,8 +26,8 @@ def profile(csv_path):  # noqa: F811
     return profile_dataset(pd.read_csv(csv_path), "target")
 
 
-def codes(metrics, profile, plan=None, severity="error"):
-    return {f.code for f in check_metrics(metrics, profile, plan) if f.severity == severity}
+def codes(metrics, profile, plan=None, severity="error", spec=None):
+    return {f.code for f in check_metrics(metrics, profile, plan, spec) if f.severity == severity}
 
 
 def m(**changes):
@@ -81,14 +90,34 @@ def test_no_lift_is_a_warning(profile):
 def test_failed_check_sends_code_back(csv_path, tmp_path):  # noqa: F811
     no_baselines = m(models={"lightgbm": {"mean": 0.98, "std": 0.01}}, best_model="lightgbm")
     sandbox = MetricsSandbox(tmp_path, outputs=[no_baselines, VALID_METRICS])
-    llm = ScriptedLLM([PLAN, FIXED_CODE, FIXED_CODE, SUMMARY])
+    llm = ScriptedLLM([PLAN, FEATURES, FIXED_CODE, FIXED_CODE, CRITIC_OK, SUMMARY])
     final = build_graph(llm, sandbox).invoke(inputs(csv_path))
 
     assert final["status"] == "done" and final["attempts"] == 2
     first = final["history"][0]
     assert first["ok"] is False and first["checks"][0]["code"] == "MISSING_BASELINE"
-    retry_prompt = llm.prompts[2][-1]["content"]
+    retry_prompt = llm.prompts[3][-1]["content"]
     assert "failed the automatic checks" in retry_prompt and "MISSING_BASELINE" in retry_prompt
     assert set(final["metrics"]["models"]) == {"dummy", "linear", "lightgbm"}
     # the summary step sees the lift over baselines
-    assert "lift_over_baselines" in llm.prompts[3][-1]["content"]
+    assert "lift_over_baselines" in llm.prompts[5][-1]["content"]
+
+
+def test_feature_spec_is_enforced(profile):
+    spec = {"use_columns": ["mean radius", "mean texture", "mean area"],
+            "drop": [{"column": "mean perimeter", "reason": "redundant with radius"}]}
+    used_dropped = m(features_used=["mean radius", "mean texture", "mean perimeter"])
+    assert "SPEC_VIOLATION" in codes(used_dropped, profile, spec=spec)
+    # a spec column that the code silently left out is a warning
+    assert "SPEC_UNUSED" in codes(VALID_METRICS, profile, severity="warning", spec=spec)
+
+
+def test_overfitting_gap_and_missing_train_score(profile):
+    overfit = copy.deepcopy(VALID_METRICS)
+    overfit["models"]["lightgbm"].update(mean=0.80, train_mean=1.0)
+    overfit["models"]["linear"]["mean"] = 0.79
+    overfit["best_model"] = "lightgbm"
+    assert "OVERFIT_GAP" in codes(overfit, profile, severity="warning")
+    no_train = copy.deepcopy(VALID_METRICS)
+    del no_train["models"]["linear"]["train_mean"]
+    assert "NO_TRAIN_SCORE" in codes(no_train, profile, severity="warning")

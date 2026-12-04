@@ -20,6 +20,7 @@ dependencies = [
     "pyyaml",
     "typer",                        # CLI
     "rich",                         # readable terminal output
+    "mcp>=2.3.0",
 ]
 
 [dependency-groups]

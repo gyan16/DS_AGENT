@@ -60,6 +60,8 @@ json.dump({'metric': 'roc_auc', 'higher_is_better': True, 'cv_folds': 5, 'models
 ```"""
 
 SUMMARY = "Logistic regression and LightGBM both beat the dummy baseline on ROC-AUC."
+FEATURES = json.dumps({"drop": [], "transforms": [], "derived": [], "notes": "all columns"})
+CRITIC_OK = json.dumps({"verdict": "accept", "issues": []})
 
 
 class ScriptedLLM(LLMClient):
@@ -128,7 +130,7 @@ def test_error_then_fix_then_success_in_real_sandbox(csv_path, tmp_path):
 
     sandbox = SandboxRunner(timeout_s=120, memory="1g", cpus=1, workspace=tmp_path / "sb")
     sandbox.ensure_image()
-    llm = ScriptedLLM([PLAN, BUGGY_CODE, FIXED_CODE, SUMMARY])
+    llm = ScriptedLLM([PLAN, FEATURES, BUGGY_CODE, FIXED_CODE, CRITIC_OK, SUMMARY])
     conn = sqlite3.connect(tmp_path / "ckpt.sqlite", check_same_thread=False)
     graph = build_graph(llm, sandbox, max_code_retries=3, checkpointer=SqliteSaver(conn))
     config = {"configurable": {"thread_id": "run-1"}}
@@ -140,7 +142,7 @@ def test_error_then_fix_then_success_in_real_sandbox(csv_path, tmp_path):
     assert [h["ok"] for h in final["history"]] == [False, True]
     assert "KeyError" in final["history"][0]["stderr_tail"]
     # the retry prompt showed the model its failed code and the traceback
-    retry_prompt = llm.prompts[2][-1]["content"]
+    retry_prompt = llm.prompts[3][-1]["content"]
     assert "KeyError" in retry_prompt and "df['Target']" in retry_prompt
     # metrics come from the executed code, and the baselines are there
     m = final["metrics"]
@@ -148,7 +150,10 @@ def test_error_then_fix_then_success_in_real_sandbox(csv_path, tmp_path):
     assert m["models"]["dummy"]["mean"] == pytest.approx(0.5)
     assert m["models"]["lightgbm"]["mean"] > 0.95
     assert final["summary"] == SUMMARY
-    assert llm.usage.summary()["calls"] == 4
+    assert llm.usage.summary()["calls"] == 6
+    assert [r["decision"] for r in final["critic_reviews"]] == ["accept"]
+    assert [t["to"] for t in final["trace"]] == [
+        "profiling", "planner", "features", "modeling_code", "critic", "report", "END"]
     # checkpointed: the run can be inspected (and later resumed) by thread id
     saved = graph.get_state(config).values
     assert saved["status"] == "done" and len(saved["history"]) == 2
@@ -158,7 +163,7 @@ def test_error_then_fix_then_success_in_real_sandbox(csv_path, tmp_path):
 
 def test_gives_up_after_max_retries(csv_path, tmp_path):
     sandbox = AlwaysFailingSandbox(tmp_path)
-    llm = ScriptedLLM([PLAN] + [FIXED_CODE] * 3)
+    llm = ScriptedLLM([PLAN, FEATURES] + [FIXED_CODE] * 3)
     final = build_graph(llm, sandbox, max_code_retries=2).invoke(inputs(csv_path))
 
     assert final["status"] == "failed"
@@ -169,12 +174,12 @@ def test_gives_up_after_max_retries(csv_path, tmp_path):
 
 def test_stops_cleanly_at_llm_budget(csv_path, tmp_path):
     sandbox = AlwaysFailingSandbox(tmp_path)
-    llm = ScriptedLLM([PLAN, FIXED_CODE, FIXED_CODE], Budgets(max_llm_calls_per_run=2))
+    llm = ScriptedLLM([PLAN, FEATURES, FIXED_CODE, FIXED_CODE], Budgets(max_llm_calls_per_run=3))
     final = build_graph(llm, sandbox, max_code_retries=5).invoke(inputs(csv_path))
 
     assert final["status"] == "budget_exceeded"
     assert "budget" in final["error"].lower()
-    assert sandbox.calls == 1  # plan + 1 code call used the budget; no more executions
+    assert sandbox.calls == 1  # plan + features + 1 code call used the budget
 
 
 def test_missing_metrics_file_counts_as_failure(csv_path, tmp_path):
@@ -184,7 +189,7 @@ def test_missing_metrics_file_counts_as_failure(csv_path, tmp_path):
             res.exit_code, res.stderr = 0, ""
             return res
 
-    llm = ScriptedLLM([PLAN, FIXED_CODE, FIXED_CODE])
+    llm = ScriptedLLM([PLAN, FEATURES, FIXED_CODE, FIXED_CODE])
     final = build_graph(llm, NoMetricsSandbox(tmp_path), max_code_retries=1).invoke(inputs(csv_path))
     assert final["status"] == "failed"
     assert "did not write /output/metrics.json" in final["error"]
