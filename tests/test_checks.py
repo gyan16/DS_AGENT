@@ -140,3 +140,10 @@ def test_duplicates_kept_warning(profile):
     assert "DUPLICATES_KEPT" in codes(kept, dup_profile, severity="warning")
     assert "DUPLICATES_KEPT" not in codes(m(n_rows_used=profile["n_rows"] - 3), dup_profile,
                                           severity="warning")
+
+
+def test_many_zero_importances_warn(profile):
+    fi = {"a_b": 1.2, "c": 0.4, "checking_status": 0.0, "credit_amount": 0.0}
+    assert "ZERO_IMPORTANCE" in codes(m(feature_importance=fi), profile, severity="warning")
+    fine = {"a_b": 1.2, "c": 0.4, "d": 0.1, "e": 0.0}
+    assert "ZERO_IMPORTANCE" not in codes(m(feature_importance=fine), profile, severity="warning")

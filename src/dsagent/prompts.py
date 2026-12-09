@@ -31,7 +31,9 @@ Your code runs in an isolated Python 3.12 container:
   compared with a paired test.
 - "feature_importance": fit the best model on all rows used, then give the importance of
   each input column (sum one-hot / derived parts back to their source column; LightGBM
-  importance_type="gain" or sklearn permutation_importance). At most 15 columns, largest
+  importance_type="gain" or sklearn permutation_importance). Column names may contain "_",
+  so never split an encoded name on "_": match it to the source column that is its longest
+  prefix (or use permutation_importance on the raw columns). At most 15 columns, largest
   first.
 - "features_used" lists the input columns from the CSV that the models used (after drops),
   plus the names of any derived columns you created.
@@ -245,7 +247,8 @@ scores. Say a gain is statistically significant ONLY for a comparison marked
 "significant": true, and quote its p_value; if it is false, say the test did not show the
 gain is real with this many folds. If "significance" is missing, make no claim about it.
 Name the main drivers of the predictions from "feature_importance" (columns only; do not
-invent effect directions).
+invent effect directions). The importances are those of "best_model"; do not attribute them to
+another model.
 Mention the baseline comparison, the chosen metric and why, which columns were excluded and
 why, the data warnings that were found and how they were handled (use
 "how_warnings_were_handled" in the profile facts: it is computed from what the code did, so

@@ -99,6 +99,14 @@ def check_metrics(metrics: dict[str, Any], profile: dict[str, Any],
     elif not isinstance(fi, dict) or not fi or not all(
             isinstance(v, (int, float)) and math.isfinite(v) for v in fi.values()):
         warn("BAD_FEATURE_IMPORTANCE", "feature_importance must map feature names to numbers")
+    elif str(metrics.get("best_model", "")).lower() != "dummy":
+        # a fitted model almost never gives a used column exactly zero weight; many exact zeros
+        # usually mean one-hot names were mapped back wrongly (e.g. split on "_")
+        zeros = sorted(k for k, v in fi.items() if v == 0)
+        if len(fi) >= 3 and len(zeros) * 3 >= len(fi):
+            warn("ZERO_IMPORTANCE", f"{len(zeros)} of {len(fi)} columns have importance exactly "
+                                    f"0 ({', '.join(zeros[:5])}...): check how encoded feature "
+                                    "names are mapped back to source columns")
 
     # --- baselines
     missing = [m for m in REQUIRED_MODELS if m not in models]

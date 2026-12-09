@@ -379,6 +379,22 @@ def datasets(
 
 
 @app.command()
+def ui(
+    port: int = typer.Option(8501, "--port"),
+    host: str = typer.Option("localhost", "--host",
+                             help="localhost keeps the UI on this machine"),
+) -> None:
+    """Open the web UI: start runs, approve plans, inspect and compare results."""
+    import subprocess
+    import sys
+
+    app_path = Path(__file__).parent / "ui" / "app.py"
+    raise typer.Exit(subprocess.call([
+        sys.executable, "-m", "streamlit", "run", str(app_path), "--server.port", str(port),
+        "--server.address", host, "--browser.gatherUsageStats", "false"]))
+
+
+@app.command()
 def mcp(
     server: str = typer.Argument(..., help="data | sandbox"),
     root: Path = typer.Option(Path.cwd(), "--root",

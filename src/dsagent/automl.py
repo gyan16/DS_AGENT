@@ -82,7 +82,7 @@ def reference_config(profile: dict[str, Any], data_file: str, metric: str | None
 
 
 SCRIPT = r'''
-import json, time
+import json, shutil, time
 import numpy as np, pandas as pd
 from sklearn import metrics as M
 from sklearn.model_selection import KFold, StratifiedKFold
@@ -136,8 +136,11 @@ else:
     splits = StratifiedKFold(CFG["folds"], shuffle=True, random_state=CFG["seed"]).split(df, y)
 folds, best_models = [], []
 for k, (tr, te) in enumerate(splits):
+    # model files go to /output (host disk), not /tmp (a small in-memory disk), and are
+    # deleted after each fold
+    work = f"/output/ag_{k}"
     predictor = TabularPredictor(label=target, eval_metric=CFG["ag_metric"],
-                                 problem_type=task, path=f"/tmp/ag_{k}", verbosity=0)
+                                 problem_type=task, path=work, verbosity=0)
     predictor.fit(df.iloc[tr], time_limit=CFG["time_limit"], presets=CFG["presets"])
     test = df.iloc[te]
     X_test = test.drop(columns=[target])
@@ -147,6 +150,8 @@ for k, (tr, te) in enumerate(splits):
     folds.append(s)
     best_models.append(predictor.model_best)
     print(f"fold {k + 1}: {metric}={s:.4f} best={predictor.model_best}", flush=True)
+    del predictor
+    shutil.rmtree(work, ignore_errors=True)
 
 json.dump({"metric": metric, "higher_is_better": CFG["higher_is_better"],
            "cv_folds": CFG["folds"], "mean": float(np.mean(folds)), "std": float(np.std(folds)),
