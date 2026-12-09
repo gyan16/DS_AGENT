@@ -5,7 +5,7 @@ A multi-agent system for tabular ML on messy business data. It produces a
 leakage, overfitting, wrong metrics and unsupported claims, and can send work
 back for fixes.
 
-**Status:** weeks 3–4 done: supervisor + Profiling / Features / Modeling / Critic / Report agents, report claim checks, MCP servers. See `docs/week3-plan.md` (weeks 1–2: `docs/week1-plan.md`).
+**Status:** weeks 1–8 done: supervisor + Profiling / Features / Modeling / Critic / Report agents, report claim checks, MCP servers, a paired significance test, an AutoGluon reference, MLflow tracking, a planted-trap evaluation and a Streamlit UI. See `docs/week5-plan.md` (earlier: `docs/week3-plan.md`, `docs/week1-plan.md`).
 
 ## Architecture
 Supervisor → Profiling → Planner → (human approval) → Features → Modeling → Critic
@@ -17,7 +17,8 @@ The tools are also MCP servers (`dsagent mcp data|sandbox`).
 
 ## Docs
 - `docs/decisions.md` — every tool/API decision and why
-- `docs/week3-plan.md` — weeks 3–4 (current)
+- `docs/week5-plan.md` — weeks 5–8 (current): significance, AutoML, MLflow, evaluation, UI
+- `docs/week3-plan.md` — weeks 3–4
 - `docs/week1-plan.md` — weeks 1–2
 - `docs/run-adult-20261203.pdf` — what the agent did on its first real run
 
@@ -49,6 +50,21 @@ uv run dsagent run data.csv --target churned --tools mcp
 uv run dsagent mcp data --root ./data
 uv run dsagent mcp sandbox --root ./data
 
+# Also run the AutoGluon reference on the same folds (own Docker image, cached)
+uv run dsagent run data.csv --target churned --automl
+uv run dsagent automl data.csv --target churned --metric roc_auc
+
+# Evaluate the agent: N auto-approved runs on a dataset with planted traps
+uv run dsagent datasets --traps                 # builds data/adult-traps/
+uv run dsagent eval data/adult-traps/adult-traps.csv --target class --runs 3 --automl
+
+# List runs; --track logs them all to MLflow (local sqlite:///mlflow.db)
+uv run dsagent runs --track
+uv run mlflow ui --backend-store-uri sqlite:///mlflow.db
+
+# Web UI: start runs, approve the plan, browse and compare runs
+uv run dsagent ui                               # http://localhost:8501
+
 # Re-run a finished run's final code on the same data; checks data hash and metrics match
 uv run dsagent replay runs/<run_id>
 ```
@@ -56,4 +72,6 @@ uv run dsagent replay runs/<run_id>
 Each run writes `runs/<run_id>/`: `run.json` (audit record: data hash, seed, versions,
 LLM usage, plan, approvals, feature spec, every attempt, Critic reviews, report claim checks,
 the supervisor's routing), `code/attempt_N.py`, `code/final.py`,
-`metrics.json`, `report.md`, `profile.json` and the LangGraph checkpoint.
+`metrics.json` (with per-fold scores and feature importance), `report.md`, `profile.json`,
+`llm_log.jsonl` (every prompt and reply) and the LangGraph checkpoint. `run.json` also holds
+the paired test (`significance`) and, with `--automl`, the AutoGluon reference and the gap to it.

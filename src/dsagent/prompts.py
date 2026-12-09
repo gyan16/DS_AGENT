@@ -7,7 +7,10 @@ report) are easier to keep consistent when they sit side by side."""
 SANDBOX_CONTRACT = """\
 Your code runs in an isolated Python 3.12 container:
 - The dataset is at /data/{dataset_file} (read-only).
-- Available libraries: pandas, numpy, scipy, scikit-learn, lightgbm. Nothing else; no pip install.
+- Available libraries: pandas 3, numpy, scipy, scikit-learn 1.9, lightgbm 4.7. Nothing else; no
+  pip install. In scikit-learn 1.9 make_scorer has no needs_proba / needs_threshold: pass
+  scoring strings ("roc_auc", "average_precision", "neg_root_mean_squared_error", ...) to
+  cross_validate, and read each result as cv["test_<that string>"].
 - There is NO network access.
 - Write results to /output/metrics.json (required) as JSON:
   {{"metric": "<name>", "higher_is_better": true|false, "cv_folds": <int>,
@@ -29,12 +32,13 @@ Your code runs in an isolated Python 3.12 container:
   Build the splitter ONCE (e.g. StratifiedKFold(5, shuffle=True, random_state=42)) and pass
   the same object to every model so all models see identical folds; the fold scores are
   compared with a paired test.
-- "feature_importance": fit the best model on all rows used, then give the importance of
-  each input column (sum one-hot / derived parts back to their source column; LightGBM
-  importance_type="gain" or sklearn permutation_importance). Column names may contain "_",
-  so never split an encoded name on "_": match it to the source column that is its longest
-  prefix (or use permutation_importance on the raw columns). At most 15 columns, largest
-  first.
+- "feature_importance": fit the best pipeline on all rows used, then compute
+  sklearn.inspection.permutation_importance(pipeline, X, y, scoring=<primary scoring string>,
+  n_repeats=3, random_state=42) on the RAW input columns (X before any encoding, at most
+  10,000 rows sampled with random_state=42). That gives one number per source column, so do
+  not map encoded feature names back. Report importances_mean per column, at most 15 columns,
+  largest first. Wrap this step in try/except: if it fails, write "feature_importance": null
+  and still write the metrics.
 - "features_used" lists the input columns from the CSV that the models used (after drops),
   plus the names of any derived columns you created.
 - If the target is text (e.g. "yes"/"no", "<=50K"/">50K"), encode it to 0/1 (or 0..k-1)

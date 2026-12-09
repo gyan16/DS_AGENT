@@ -53,11 +53,12 @@ def make_reference(cfg: AppConfig):
     with console.status("Preparing the AutoML image (first time can take several minutes)…"):
         runner.ensure_image()
 
-    def reference(data_path, profile, metric, sha):
+    def reference(data_path, profile, metric, sha, extra_drops=()):
         with console.status(f"AutoML reference: AutoGluon, 5 folds × {a.time_limit_s}s…"):
             return automl.run_reference(data_path, profile, metric, runner, data_sha256=sha,
                                         cache_dir=PROJECT_ROOT / a.cache_dir,
-                                        time_limit_s=a.time_limit_s, presets=a.presets)
+                                        time_limit_s=a.time_limit_s, presets=a.presets,
+                                        extra_drops=extra_drops)
     return reference
 
 
@@ -265,6 +266,15 @@ def eval_cmd(
     _check_keys(cfg)
     sandbox = make_sandbox(cfg)
     reference = make_reference(cfg) if automl else None
+    if reference:
+        from dsagent.datasets import traps_for
+
+        # the reference must not score on planted leaks the agent is expected to drop
+        trap_cols = sorted(traps_for(data))
+        base_reference = reference
+
+        def reference(data_path, profile, metric, sha):
+            return base_reference(data_path, profile, metric, sha, extra_drops=trap_cols)
 
     def run_once(run_id: str):
         with console.status(f"Agent run {run_id}…"):

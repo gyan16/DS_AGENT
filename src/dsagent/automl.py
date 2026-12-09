@@ -57,7 +57,8 @@ def make_runner(*, memory: str = "4g", cpus: float = 2, workspace: Path | None =
 
 
 def reference_config(profile: dict[str, Any], data_file: str, metric: str | None,
-                     time_limit_s: int = 60, presets: str = "medium_quality") -> dict[str, Any]:
+                     time_limit_s: int = 60, presets: str = "medium_quality",
+                     extra_drops: Any = ()) -> dict[str, Any]:
     from dsagent.tools.checks import _norm_metric
 
     task = profile["target_info"]["task_type"]
@@ -70,7 +71,7 @@ def reference_config(profile: dict[str, Any], data_file: str, metric: str | None
         base = DEFAULT_METRIC[task]
     warnings = profile.get("warnings", [])
     drops = sorted({w["column"] for w in warnings
-                    if w["code"] in FORCED_DROP_CODES and w.get("column")})
+                    if w["code"] in FORCED_DROP_CODES and w.get("column")} | set(extra_drops))
     return {
         "file": data_file, "target": profile["target"], "task": task, "metric": base,
         "ag_metric": AG_METRICS.get(base, "log_loss"),
@@ -172,10 +173,14 @@ def cache_key(data_sha256: str, cfg: dict[str, Any]) -> str:
 
 def run_reference(data_path: Path, profile: dict[str, Any], metric: str | None, runner: Runner,
                   *, data_sha256: str, cache_dir: Path | None = None,
-                  time_limit_s: int = 60, presets: str = "medium_quality") -> dict[str, Any]:
-    """AutoML score on the data; {"error": ...} if it could not be computed."""
+                  time_limit_s: int = 60, presets: str = "medium_quality",
+                  extra_drops: Any = ()) -> dict[str, Any]:
+    """AutoML score on the data; {"error": ...} if it could not be computed.
+
+    extra_drops: columns to drop besides the profiler's forced ones. The evaluation passes the
+    planted traps, so a leak only judgment catches does not inflate the reference."""
     data_path = Path(data_path)
-    cfg = reference_config(profile, data_path.name, metric, time_limit_s, presets)
+    cfg = reference_config(profile, data_path.name, metric, time_limit_s, presets, extra_drops)
     cached = None
     if cache_dir:
         cached = Path(cache_dir) / f"{cache_key(data_sha256, cfg)}.json"

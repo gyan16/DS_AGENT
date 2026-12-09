@@ -26,6 +26,9 @@ def test_reference_config_follows_profile_and_metric():
     assert cfg["drop_columns"] == ["id", "leak"] and cfg["drop_duplicates"]
     assert cfg["metric"] == "log_loss" and not cfg["higher_is_better"]
     assert automl.reference_config(_profile(), "d.csv", "auc")["ag_metric"] == "roc_auc"
+    # the evaluation drops planted traps too, so a judgment-only leak can't inflate it
+    assert automl.reference_config(prof, "d.csv", None, extra_drops=["bonus", "id"])[
+        "drop_columns"] == ["bonus", "id", "leak"]
     assert automl.reference_config(_profile(task="regression"), "d.csv", None)["metric"] == "r2"
     assert automl.reference_config(_profile(task="multiclass"), "d.csv", "roc_auc")["metric"] \
         == "roc_auc_ovr"
