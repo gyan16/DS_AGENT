@@ -14,6 +14,7 @@ from dsagent.tools.checks import as_dicts
 from dsagent.tools.checks import check_metrics as _check_metrics
 from dsagent.tools.claims import check_report as _check_report
 from dsagent.tools.profiling import profile_dataset as _profile_dataset
+from dsagent.tools.stats import significance
 
 
 def _inside(path: str | Path, root: Path) -> Path:
@@ -50,9 +51,23 @@ def data_server(root: Path) -> MCPServer:
     @srv.tool()
     def check_report(report: str, metrics: dict[str, Any],
                      profile: dict[str, Any]) -> dict[str, Any]:
-        """Claim checks on a written summary: unsupported numbers, significance claims with
-        no test, statements that contradict the profile."""
-        return {"findings": as_dicts(_check_report(report, metrics, profile))}
+        """Claim checks on a written summary: unsupported numbers, significance claims the
+        paired test on the fold scores does not support, statements that contradict the
+        profile."""
+        sig = significance(metrics)
+        return {"findings": as_dicts(_check_report(report, metrics, profile,
+                                                   significance=sig)),
+                "significance": sig}
+
+    @srv.tool()
+    def compare_models(metrics: dict[str, Any]) -> dict[str, Any]:
+        """Paired test (corrected resampled t-test) of the best model against the baselines,
+        from the per-model 'fold_scores' in a metrics.json."""
+        sig = significance(metrics)
+        if sig is None:
+            raise ToolError("metrics need 'best_model', 'higher_is_better' and per-model "
+                            "'fold_scores' for the same folds")
+        return sig
 
     return srv
 

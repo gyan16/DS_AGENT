@@ -12,8 +12,10 @@ Your code runs in an isolated Python 3.12 container:
 - Write results to /output/metrics.json (required) as JSON:
   {{"metric": "<name>", "higher_is_better": true|false, "cv_folds": <int>,
     "models": {{"<model name>": {{"mean": <float>, "std": <float>, "train_mean": <float>,
+                                 "fold_scores": [<float per fold>],
                                  "secondary": {{"<metric>": <float>, ...}}}}, ...}},
-    "best_model": "<model name>", "n_rows_used": <int>, "features_used": [<column names>]}}
+    "best_model": "<model name>", "n_rows_used": <int>, "features_used": [<column names>],
+    "feature_importance": {{"<input column>": <float>, ...}}}}
 - "models" MUST contain these three keys, evaluated with the SAME cross-validation splits:
     "dummy"    - sklearn DummyClassifier / DummyRegressor (the floor to beat)
     "linear"   - LogisticRegression / Ridge in a Pipeline with imputation, scaling and
@@ -23,6 +25,14 @@ Your code runs in an isolated Python 3.12 container:
 - "mean"/"std" are the cross-validated scores of the primary metric. "train_mean" is the mean
   score on the training folds (cross_validate(..., return_train_score=True)); it is used to
   detect overfitting. "secondary" holds the CV means of any secondary metrics in the plan.
+- "fold_scores" is the primary-metric score of that model on each CV fold, in split order.
+  Build the splitter ONCE (e.g. StratifiedKFold(5, shuffle=True, random_state=42)) and pass
+  the same object to every model so all models see identical folds; the fold scores are
+  compared with a paired test.
+- "feature_importance": fit the best model on all rows used, then give the importance of
+  each input column (sum one-hot / derived parts back to their source column; LightGBM
+  importance_type="gain" or sklearn permutation_importance). At most 15 columns, largest
+  first.
 - "features_used" lists the input columns from the CSV that the models used (after drops),
   plus the names of any derived columns you created.
 - If the target is text (e.g. "yes"/"no", "<=50K"/">50K"), encode it to 0/1 (or 0..k-1)
@@ -44,7 +54,10 @@ task and class balance (not plain accuracy on imbalanced data), and always compa
 simple baselines (a dummy model and a linear model) before a gradient-boosted model.
 The linear baseline always scales numeric features and one-hot encodes categoricals (an
 unscaled baseline is artificially weak). If the profile reports DUPLICATE_ROWS, drop exact
-duplicates before cross-validation so copies cannot sit in both train and validation folds.
+duplicates before cross-validation so copies cannot sit in both train and validation folds;
+drop ID-like columns first, because a row ID makes copies look unique.
+Think about when each column becomes known: a column recorded after the outcome leaks the
+answer even if the profile did not flag it; exclude it and say why.
 
 Only plan what one Python script can do inside an offline sandbox in about two minutes:
 cross-validated evaluation of the baselines and a LightGBM model (light tuning at most).
@@ -84,6 +97,8 @@ Rules:
   in "drop" (with a reason).
 - Drop what the plan excludes and anything the profile flags as ID-like, constant or
   leakage-suspect. Drop one of each pair of redundant columns.
+- Drop any column that would not be known at prediction time (recorded after the outcome),
+  even if the profile did not flag it.
 - Only propose transforms and derived features you can justify from the profile (skew,
   missing values, high cardinality, impossible values). Derived features may only use
   columns in "use_columns" and must not use the target.
@@ -167,6 +182,8 @@ Look for, in this order:
 1. leakage: target or target-derived information used as a feature; preprocessing fitted
    outside the CV pipeline; duplicates or groups split across folds in a way that inflates
    scores.
+   Also a feature that is only known AFTER the outcome (its name or meaning says it is
+   recorded later than the thing being predicted), even if the profile did not flag it.
 2. wrong evaluation: a metric that does not fit the task or class balance; no or broken
    cross-validation; models not evaluated on the same splits; best_model not the best;
    a baseline weaker than the contract requires (e.g. a linear model without scaling or
@@ -222,7 +239,13 @@ Review round {round} of at most {max_rounds}."""
 SUMMARY_SYSTEM = """\
 You write a short, honest summary of a modeling run for a business reader.
 Only state numbers that appear in the metrics JSON or the profile facts, and round every
-score to 3 decimals (0.929, not 0.929907). Do not claim statistical significance: no significance test was run.
+score to 3 decimals (0.929, not 0.929907).
+Significance: "significance" in the metrics is a paired test computed by code on the CV fold
+scores. Say a gain is statistically significant ONLY for a comparison marked
+"significant": true, and quote its p_value; if it is false, say the test did not show the
+gain is real with this many folds. If "significance" is missing, make no claim about it.
+Name the main drivers of the predictions from "feature_importance" (columns only; do not
+invent effect directions).
 Mention the baseline comparison, the chosen metric and why, which columns were excluded and
 why, the data warnings that were found and how they were handled (use
 "how_warnings_were_handled" in the profile facts: it is computed from what the code did, so

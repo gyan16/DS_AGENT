@@ -7,6 +7,9 @@
   the window to reset and tries again, a bounded number of times.
 - A model that answers with an auth / not-found / permission error is skipped for the rest
   of the run (a bad key on a fallback must not crash the run).
+- Keeps a transcript of every call (messages, reply, finish reason) for the run record, and
+  caps the reply length (`max_output_tokens`) so a model's default cap can't silently cut a
+  script in half (credit-g, 2026-12-04: qwen stopped at exactly 2,048 tokens).
 """
 
 from __future__ import annotations
@@ -70,6 +73,7 @@ class CallRecord:
     completion_tokens: int
     latency_s: float
     role: str | None = None
+    truncated: bool = False  # the model stopped at the length limit
 
 
 @dataclass
@@ -79,6 +83,7 @@ class UsageTracker:
     calls: list[CallRecord] = field(default_factory=list)
     rate_limit_wait_s: float = 0.0
     skipped_models: dict[str, str] = field(default_factory=dict)  # model -> reason
+    transcript: list[dict[str, Any]] = field(default_factory=list)  # every call, in full
 
     @property
     def total_tokens(self) -> int:
@@ -100,6 +105,7 @@ class UsageTracker:
             "calls_by_model": by_model,
             "rate_limit_wait_s": round(self.rate_limit_wait_s, 1),
             "skipped_models": self.skipped_models,
+            "truncated_replies": sum(c.truncated for c in self.calls),
         }
 
 
@@ -110,7 +116,7 @@ class LLMClient:
         self.usage = UsageTracker(budgets.max_llm_calls_per_run, budgets.max_tokens_per_run)
         self.sleep = sleep  # injectable so tests don't wait
         # e.g. mock_response="..." in tests, temperature, num_retries
-        self.default_kwargs = default_kwargs
+        self.default_kwargs = {"max_tokens": budgets.max_output_tokens, **default_kwargs}
 
     def complete(
         self,
@@ -151,6 +157,10 @@ class LLMClient:
                         rate_limited.append(exc)
                     continue
                 usage = getattr(response, "usage", None)
+                choice = response.choices[0]
+                finish = getattr(choice, "finish_reason", None)
+                if finish == "length":
+                    log.warning("Model %s stopped at the length limit (role %s)", model, role)
                 self.usage.calls.append(
                     CallRecord(
                         model=model,
@@ -158,8 +168,14 @@ class LLMClient:
                         completion_tokens=getattr(usage, "completion_tokens", 0) or 0,
                         latency_s=round(time.monotonic() - start, 3),
                         role=role,
+                        truncated=finish == "length",
                     )
                 )
+                self.usage.transcript.append({
+                    "call": len(self.usage.calls), "role": role, "model": model,
+                    "finish_reason": finish, "messages": messages,
+                    "reply": getattr(choice.message, "content", None) or "",
+                })
                 return response
             # nothing answered: wait only if a usable model was rate-limited
             if not rate_limited or wait_round == RATE_LIMIT_WAITS:

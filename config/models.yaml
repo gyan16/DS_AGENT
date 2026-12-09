@@ -20,6 +20,20 @@ budgets:
   max_tokens_per_run: 400000
   max_code_retries: 3
   max_critic_rounds: 2
+  max_output_tokens: 8192
   sandbox_timeout_seconds: 120
   sandbox_memory: 2g
   sandbox_cpus: 2
+
+# AutoGluon reference baseline (`dsagent run --automl`, `dsagent automl`)
+automl:
+  time_limit_s: 60          # fit time per CV fold (5 folds)
+  presets: medium_quality
+  memory: 4g
+  cpus: 2
+  cache_dir: runs/.automl_cache
+
+# MLflow tracking of every run; set mlflow_uri: "" to turn it off
+tracking:
+  mlflow_uri: sqlite:///mlflow.db
+  experiment: dsagent

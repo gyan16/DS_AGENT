@@ -51,11 +51,18 @@ models = {
 res = {}
 for name, model in models.items():
     s = cross_val_score(model, X, y, cv=cv, scoring='roc_auc')
-    res[name] = {'mean': float(s.mean()), 'std': float(s.std())}
+    res[name] = {'mean': float(s.mean()), 'std': float(s.std()),
+                 'fold_scores': [float(x) for x in s]}
     print(name, round(s.mean(), 4))
 best = max(res, key=lambda k: res[k]['mean'])
+fitted = models[best].fit(X, y)
+coef = getattr(fitted, 'feature_importances_', None)
+if coef is None:
+    coef = abs(fitted[-1].coef_[0])
+imp = dict(sorted(zip(X.columns, map(float, coef)), key=lambda kv: -kv[1])[:15])
 json.dump({'metric': 'roc_auc', 'higher_is_better': True, 'cv_folds': 5, 'models': res,
-           'best_model': best, 'n_rows_used': len(df), 'features_used': list(X.columns)},
+           'best_model': best, 'n_rows_used': len(df), 'features_used': list(X.columns),
+           'feature_importance': imp},
           open('/output/metrics.json', 'w'))
 ```"""
 

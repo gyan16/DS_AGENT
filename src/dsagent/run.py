@@ -8,6 +8,7 @@ runs/<run_id>/
     code/attempt_N.py every script the agent executed, in order
     code/final.py     the script that produced the metrics (if any)
     metrics.json      results written by final.py inside the sandbox
+    llm_log.jsonl     every LLM call: role, model, full messages, reply, finish reason
     report.md         human-readable summary
     checkpoint.sqlite LangGraph checkpoints (inspect / resume the run)
 
@@ -33,10 +34,12 @@ from typing import Any
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
+from dsagent.automl import compare as compare_automl
 from dsagent.config import ModelRoute
 from dsagent.graph import AgentState, Profiler, Sandbox, build_graph, local_profiler
 from dsagent.llm import LLMClient
 from dsagent.tools.checks import lift_over_baselines
+from dsagent.tools.stats import significance
 
 SEED = 42  # the sandbox contract tells the generated code to use this everywhere
 HOST_PACKAGES = ["dsagent", "langgraph", "litellm", "pandas", "numpy", "scikit-learn",
@@ -45,6 +48,8 @@ HOST_PACKAGES = ["dsagent", "langgraph", "litellm", "pandas", "numpy", "scikit-l
 # Called with the interrupt payload ({"kind": "plan_approval", "plan": ..., ...});
 # returns {"approved": bool, "feedback": str}.
 Approver = Callable[[dict[str, Any]], dict[str, Any]]
+# (data path, profile, the run's metric, data sha256) -> AutoML reference result (automl.py)
+Reference = Callable[[Path, dict[str, Any], str | None, str], dict[str, Any]]
 
 
 @dataclass
@@ -84,8 +89,15 @@ def execute_run(*, data_path: Path, target: str, goal: str, llm: LLMClient, sand
                 runs_dir: Path = Path("runs"), approver: Approver | None = None,
                 max_code_retries: int = 3, max_critic_rounds: int = 2,
                 profiler: Profiler = local_profiler, routes: dict[str, ModelRoute] | None = None,
-                tools: str = "local", run_id: str | None = None) -> RunOutcome:
-    """Run the agent and write runs/<run_id>/. With an approver, pause for plan approval."""
+                tools: str = "local", run_id: str | None = None,
+                reference: Reference | None = None,
+                on_event: Callable[[str, dict[str, Any]], None] | None = None) -> RunOutcome:
+    """Run the agent and write runs/<run_id>/. With an approver, pause for plan approval.
+
+    reference: optional AutoML reference (automl.run_reference), run after the agent with the
+    agent's metric; the record then holds the gap between the agent and AutoML.
+    on_event: optional progress callback (node name, state update), e.g. for the UI.
+    """
     data_path = Path(data_path).resolve()
     run_id = run_id or new_run_id()
     run_dir = Path(runs_dir) / run_id
@@ -100,11 +112,16 @@ def execute_run(*, data_path: Path, target: str, goal: str, llm: LLMClient, sand
                             routes=routes)
         config = {"configurable": {"thread_id": run_id}}
         try:
-            result = graph.invoke({"goal": goal, "data_path": str(data_path), "target": target},
-                                  config)
-            while result.get("__interrupt__"):  # paused for a human decision
-                decision = approver(result["__interrupt__"][0].value)
-                result = graph.invoke(Command(resume=decision), config)
+            payload: Any = {"goal": goal, "data_path": str(data_path), "target": target}
+            while True:
+                for chunk in graph.stream(payload, config, stream_mode="updates"):
+                    for node, update in chunk.items():
+                        if on_event and node != "__interrupt__":
+                            on_event(node, update or {})
+                pending = graph.get_state(config).interrupts
+                if not pending:
+                    break
+                payload = Command(resume=approver(pending[0].value))  # paused for a human
             state: AgentState = graph.get_state(config).values
         except Exception as exc:  # noqa: BLE001 - an unexpected crash still gets a record
             state = {**graph.get_state(config).values, "status": "failed",
@@ -112,14 +129,23 @@ def execute_run(*, data_path: Path, target: str, goal: str, llm: LLMClient, sand
     finally:
         conn.close()
 
+    automl = None
+    if reference and state.get("metrics") and state.get("profile"):
+        if on_event:
+            on_event("automl", {})
+        try:
+            automl = reference(data_path, state["profile"], state["metrics"].get("metric"),
+                               sha256_file(data_path))
+        except Exception as exc:  # noqa: BLE001 - the reference must never lose the run
+            automl = {"error": f"{type(exc).__name__}: {exc}"}
     write_record(run_dir, run_id=run_id, state=state, llm=llm, sandbox=sandbox,
-                 data_path=data_path, started=started, tools=tools)
+                 data_path=data_path, started=started, tools=tools, automl=automl)
     return RunOutcome(run_id, run_dir, state)
 
 
 def write_record(run_dir: Path, *, run_id: str, state: AgentState, llm: LLMClient,
                  sandbox: Sandbox, data_path: Path, started: datetime,
-                 tools: str = "local") -> None:
+                 tools: str = "local", automl: dict[str, Any] | None = None) -> None:
     code_dir = run_dir / "code"
     code_dir.mkdir(exist_ok=True)
     history = state.get("history", [])
@@ -167,9 +193,15 @@ def write_record(run_dir: Path, *, run_id: str, state: AgentState, llm: LLMClien
         "metrics": state.get("metrics"),
         "lift_over_baselines": lift_over_baselines(state["metrics"])
         if state.get("metrics") else None,
+        "significance": significance(state["metrics"]) if state.get("metrics") else None,
+        "automl": automl,
+        "vs_automl": compare_automl(state.get("metrics"), automl),
         "checks": state.get("checks", []),
     }
     (run_dir / "run.json").write_text(json.dumps(record, indent=1, default=str))
+    # every prompt and reply, one JSON object per line (what the agent was told and said)
+    with open(run_dir / "llm_log.jsonl", "w") as f:
+        f.writelines(json.dumps(entry, default=str) + "\n" for entry in llm.usage.transcript)
     (run_dir / "report.md").write_text(render_report(record, state))
 
 
@@ -194,6 +226,40 @@ def render_report(record: dict[str, Any], state: AgentState) -> str:
         if lift:
             lines += ["**Best model vs baselines:** " + ", ".join(
                 f"{k.removeprefix('vs_')} {v:+.4f}" for k, v in lift.items()), ""]
+    sig = record.get("significance")
+    if sig:
+        lines += ["## Is the gain real?", "", f"_{sig['test']}, alpha {sig['alpha']}._", "",
+                  "| Comparison | Mean gain | p-value | Significant |", "|---|---|---|---|"]
+        for name, c in sig["comparisons"].items():
+            lines.append(f"| {name.replace('_vs_', ' vs ')} | {c['mean_diff']:+.4f} "
+                         f"| {c['p_value']:.4f} | {'yes' if c['significant'] else 'no'} |")
+        lines.append("")
+    vs = record.get("vs_automl")
+    auto = record.get("automl")
+    if vs and vs.get("comparable"):
+        verdict = ("within AutoML's fold-to-fold noise" if vs["within_automl_noise"]
+                   else "AutoML is better" if vs["gap"] > 0 else "the agent is better")
+        lines += ["## Agent vs AutoML reference", "",
+                  f"| | {vs['metric']} |", "|---|---|",
+                  f"| Agent ({vs['agent_best']}) | {vs['agent_score']:.4f} |",
+                  (f"| AutoGluon ({auto['config']['presets']}, {auto['config']['time_limit']}s "
+                  f"per fold) | {vs['automl_score']:.4f} ± {vs['automl_std']:.4f} |"), "",
+                  f"Gap {vs['gap']:+.4f} (positive = AutoML better): {verdict}.", ""]
+    elif auto and auto.get("error"):
+        lines += ["## Agent vs AutoML reference", "",
+                  "The AutoML reference could not be computed:", "", "```",
+                  auto["error"][-800:], "```", ""]
+    elif vs:
+        lines += ["## Agent vs AutoML reference", "", f"Not comparable: {vs['reason']}.", ""]
+    fi = (m or {}).get("feature_importance")
+    if isinstance(fi, dict) and fi:
+        top = sorted(((k, v) for k, v in fi.items() if isinstance(v, (int, float))),
+                     key=lambda kv: -abs(kv[1]))[:10]
+        total = sum(abs(v) for _, v in top) or 1.0
+        lines += [f"## What drives the predictions ({m.get('best_model')})", "",
+                  "| Feature | Share of importance |", "|---|---|"]
+        lines += [f"| `{k}` | {abs(v) / total:.1%} |" for k, v in top]
+        lines.append("")
     if record.get("checks"):
         lines += ["## Automatic check warnings", ""]
         lines += [f"- **{c['code']}**: {c['message']}" for c in record["checks"]]

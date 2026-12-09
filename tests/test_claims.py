@@ -65,11 +65,26 @@ def test_integers_and_honest_statements_pass():
                  "no issues remain open.") == set()
 
 
-def test_significance_allowed_when_a_test_was_run():
-    metrics = {**METRICS, "significance": {"test": "paired t-test", "p": 0.01}}
-    findings = check_report("The gain is statistically significant (p = 0.01).", metrics,
-                            PROFILE, EXTRA)
-    assert findings == []
+def test_significance_claims_follow_the_paired_test():
+    sig_yes = {"test": "t", "alpha": 0.05, "comparisons": {
+        "lightgbm_vs_linear": {"mean_diff": 0.023, "p_value": 0.0012, "significant": True}}}
+    sig_no = {"test": "t", "alpha": 0.05, "comparisons": {
+        "lightgbm_vs_linear": {"mean_diff": 0.023, "p_value": 0.21, "significant": False}}}
+    claim = "The gain over the linear model is statistically significant (p = 0.0012)."
+    assert check_report(claim, METRICS, PROFILE, EXTRA, significance=sig_yes) == []
+    found = check_report("The gain is statistically significant.", METRICS, PROFILE, EXTRA,
+                         significance=sig_no)
+    assert [f.code for f in found] == ["SIGNIFICANCE_CLAIM"] and "p=0.21" in found[0].message
+    # saying the test did NOT show a difference is honest, with or without a test
+    honest = "The gain is not statistically significant with 5 folds (p = 0.21)."
+    assert check_report(honest, METRICS, PROFILE, EXTRA, significance=sig_no) == []
+    assert codes("The difference was not significant.") == set()
+    # beating the dummy is significant, but that does not license the headline claim
+    sig_mixed = {"comparisons": {
+        "lightgbm_vs_linear": {"p_value": 0.21, "significant": False},
+        "lightgbm_vs_dummy": {"p_value": 0.0001, "significant": True}}}
+    assert [f.code for f in check_report("LightGBM is significantly better.", METRICS, PROFILE,
+                                         EXTRA, significance=sig_mixed)] == ["SIGNIFICANCE_CLAIM"]
 
 
 def test_dedup_contradiction_from_the_second_adult_run():

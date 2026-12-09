@@ -32,7 +32,8 @@ def tools(csv_path, tmp_path):  # noqa: F811
 
 
 def test_servers_list_their_tools(tools):
-    assert set(tools.list_tools("data")) == {"profile_dataset", "check_metrics", "check_report"}
+    assert set(tools.list_tools("data")) == {"profile_dataset", "check_metrics", "check_report",
+                                             "compare_models"}
     assert set(tools.list_tools("sandbox")) == {"run_python", "describe_sandbox"}
 
 
@@ -49,7 +50,13 @@ def test_checks_over_mcp(tools, csv_path):  # noqa: F811
     claims = tools.call("data", "check_report", {
         "report": "Statistically significant gain to 0.991.", "metrics": VALID_METRICS,
         "profile": profile})
-    assert {f["code"] for f in claims["findings"]} == {"UNSUPPORTED_NUMBER", "SIGNIFICANCE_CLAIM"}
+    assert {f["code"] for f in claims["findings"]} == {"UNSUPPORTED_NUMBER"}  # linear vs dummy
+    sig = tools.call("data", "compare_models", {"metrics": VALID_METRICS})
+    assert sig["comparisons"]["linear_vs_dummy"]["significant"]
+    no_folds = {**VALID_METRICS, "models": {k: {"mean": v["mean"]}
+                                            for k, v in VALID_METRICS["models"].items()}}
+    with pytest.raises(McpToolError, match="fold_scores"):
+        tools.call("data", "compare_models", {"metrics": no_folds})
 
 
 def test_files_outside_the_root_are_refused(tools, tmp_path):

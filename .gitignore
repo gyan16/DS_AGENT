@@ -10,3 +10,5 @@ runs/*
 !runs/.gitkeep
 *.sqlite
 mlruns/
+mlflow.db
+mlartifacts/

@@ -24,10 +24,13 @@ PLAN_V2 = json.dumps({**json.loads(PLAN), "metric": "pr_auc"})
 
 VALID_METRICS = {
     "metric": "roc_auc", "higher_is_better": True, "cv_folds": 5,
-    "models": {"dummy": {"mean": 0.5, "std": 0.0},
-               "linear": {"mean": 0.99, "std": 0.01, "train_mean": 0.995},
-               "lightgbm": {"mean": 0.98, "std": 0.01, "train_mean": 1.0}},
+    "models": {"dummy": {"mean": 0.5, "std": 0.0, "fold_scores": [0.5] * 5},
+               "linear": {"mean": 0.99, "std": 0.01, "train_mean": 0.995,
+                          "fold_scores": [0.98, 0.99, 1.0, 0.99, 0.99]},
+               "lightgbm": {"mean": 0.98, "std": 0.01, "train_mean": 1.0,
+                            "fold_scores": [0.97, 0.98, 0.99, 0.98, 0.98]}},
     "best_model": "linear", "n_rows_used": 569, "features_used": ["mean radius", "mean texture"],
+    "feature_importance": {"mean radius": 0.7, "mean texture": 0.3},
 }
 
 

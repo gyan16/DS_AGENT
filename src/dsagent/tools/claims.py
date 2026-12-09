@@ -7,7 +7,8 @@ that class of problem exactly, so the Report agent can be asked to fix it:
 
 - UNSUPPORTED_NUMBER   a decimal number or percentage that matches nothing in the metrics,
                        the lift over baselines or the profile facts (at the shown precision)
-- SIGNIFICANCE_CLAIM   "statistically significant/meaningful" when no test was run
+- SIGNIFICANCE_CLAIM   "statistically significant/meaningful" when no test was run, or
+                       when the paired test (tools/stats.py) found no significant gain
 - CONTRADICTS_PROFILE  "no (data) warnings/issues" when the profile raised warnings
 - CONTRADICTS_FACTS    says duplicates were not removed when the rows used show they were
                        (the adult run of 2026-12-04 did exactly this: the reporter never sees
@@ -27,7 +28,13 @@ from dsagent.tools.checks import Finding
 _NUMBER = re.compile(r"(?<![\w.])[-+]?(\d{1,3}(?:,\d{3})+|\d+)?(\.\d+)?(\s?%)?(?!\w|\.\d)")
 _SIGNIFICANCE = re.compile(
     r"statistically\s+(significant|meaningful|reliable)|\bsignificantly\s+(better|outperform|"
-    r"higher|lower|improv)|\bp\s*[<=]\s*0?\.\d", re.IGNORECASE)
+    r"higher|lower|improv)", re.IGNORECASE)
+_P_VALUE = re.compile(r"\bp\s*[<=]\s*0?\.\d", re.IGNORECASE)
+# "not statistically significant", "no significant ...": statements that the test did NOT
+# show a difference are fine, so they are removed before looking for a claim.
+_NEGATED_SIGNIFICANCE = re.compile(
+    r"\b(not|no|isn't|wasn't|never|without)\s+(\w+\s+){0,2}(statistically\s+)?"
+    r"(significant\w*|meaningful)", re.IGNORECASE)
 _NO_WARNINGS = re.compile(r"\bno\s+(data\s+)?(quality\s+)?(warnings?|issues|problems)\b"
                           r"(?!\s+(remain|were\s+left|left))", re.IGNORECASE)
 
@@ -116,9 +123,11 @@ def _parse(match: re.Match) -> tuple[float, float, bool] | None:
 
 def check_report(text: str, metrics: dict[str, Any] | None, profile: dict[str, Any] | None,
                  extra: dict[str, Any] | None = None,
-                 facts: dict[str, str] | None = None) -> list[Finding]:
+                 facts: dict[str, str] | None = None,
+                 significance: dict[str, Any] | None = None) -> list[Finding]:
     out: list[Finding] = []
-    allowed = known_numbers(metrics, profile, {**(extra or {}), "facts": facts or {}})
+    allowed = known_numbers(metrics, profile, {**(extra or {}), "facts": facts or {},
+                                               "significance": significance or {}})
 
     def supported(value: float, tol: float, pct: bool) -> bool:
         # 92.8% may be 0.928; "2.3 points" may be a 0.023 lift; tolerances scale with it
@@ -135,12 +144,24 @@ def check_report(text: str, metrics: dict[str, Any] | None, profile: dict[str, A
                            "numbers not found in the metrics or profile: "
                            + ", ".join(dict.fromkeys(bad))))
 
-    if not (metrics or {}).get("significance"):
-        for m in _SIGNIFICANCE.finditer(text):
+    comparisons = (significance or {}).get("comparisons") or {}
+    claim = _SIGNIFICANCE.search(_NEGATED_SIGNIFICANCE.sub("", text))
+    if not comparisons:  # with no test, quoting a p-value is a significance claim too
+        claim = claim or _P_VALUE.search(text)
+    if claim:
+        if not comparisons:
             out.append(Finding("SIGNIFICANCE_CLAIM", "warning",
-                               f"claims significance ({m.group()!r}) but no statistical test "
-                               "was run"))
-            break
+                               f"claims significance ({claim.group()!r}) but no statistical "
+                               "test was run"))
+        # the headline claim is the gain over the linear baseline; beating the dummy is
+        # almost always "significant" and must not license a claim about the real gain
+        headline = [c for k, c in comparisons.items() if k.endswith("_vs_linear")] \
+            or list(comparisons.values())
+        if comparisons and not any(c.get("significant") for c in headline):
+            ps = ", ".join(f"{k} p={c['p_value']}" for k, c in comparisons.items())
+            out.append(Finding("SIGNIFICANCE_CLAIM", "warning",
+                               f"claims significance ({claim.group()!r}) but the paired test "
+                               f"found none ({ps})"))
 
     warnings = (profile or {}).get("warnings") or []
     if warnings:

@@ -102,3 +102,23 @@ def test_call_budget_stops_run():
     client.complete(MSG)
     with pytest.raises(BudgetExceeded):
         client.complete(MSG)
+
+
+def test_transcript_and_output_cap(monkeypatch):
+    real, seen = litellm.completion, {}
+
+    def fake(model, **kw):
+        seen.update(kw)
+        resp = real(model=model, mock_response="half a scr", **kw)
+        resp.choices[0].finish_reason = "length"
+        return resp
+
+    monkeypatch.setattr(litellm, "completion", fake)
+    client = LLMClient(ROUTE, Budgets(max_output_tokens=1234))
+    client.complete(MSG, role="coder")
+    assert seen["max_tokens"] == 1234  # a model's own (lower) default can't cut the reply
+    entry = client.usage.transcript[0]
+    assert entry["role"] == "coder" and entry["messages"] == MSG
+    assert entry["reply"] == "half a scr" and entry["finish_reason"] == "length"
+    assert client.usage.calls[0].truncated
+    assert client.usage.summary()["truncated_replies"] == 1

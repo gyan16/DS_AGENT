@@ -85,6 +85,7 @@ class SandboxRunner:
         cpus: float = 2,
         pids_limit: int = 256,
         workspace: Path | None = None,
+        dockerfile_dir: Path = DOCKERFILE_DIR,
     ) -> None:
         self.client = docker.from_env()
         self.image = image
@@ -93,6 +94,7 @@ class SandboxRunner:
         self.cpus = cpus
         self.pids_limit = pids_limit
         self.workspace = workspace or Path(tempfile.gettempdir()) / "dsagent-sandbox"
+        self.dockerfile_dir = Path(dockerfile_dir)
 
     def describe(self) -> dict:
         """What a run record needs to reproduce the execution environment."""
@@ -103,7 +105,7 @@ class SandboxRunner:
         return {
             "image": self.image, "image_id": image_id,
             "dockerfile_sha256": hashlib.sha256(
-                (DOCKERFILE_DIR / "Dockerfile").read_bytes()).hexdigest(),
+                (self.dockerfile_dir / "Dockerfile").read_bytes()).hexdigest(),
             "limits": {"timeout_s": self.timeout_s, "memory": self.memory, "cpus": self.cpus,
                        "pids": self.pids_limit, "network": "none"},
         }
@@ -127,7 +129,7 @@ class SandboxRunner:
             proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
             if proxy:
                 cmd += ["--build-arg", f"HTTPS_PROXY={proxy}"]
-        cmd.append(str(DOCKERFILE_DIR))
+        cmd.append(str(self.dockerfile_dir))
         subprocess.run(cmd, check=True, capture_output=True, text=True)
 
     def run(self, code: str, data_dir: Path | None = None, timeout_s: int | None = None) -> SandboxResult:

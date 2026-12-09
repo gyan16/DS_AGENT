@@ -114,7 +114,11 @@ def single_feature_scores(df: pd.DataFrame, target: str, task: TaskType, seed: i
     if task == "regression":
         model, scoring, y_enc = DecisionTreeRegressor(max_leaf_nodes=32, min_samples_leaf=5, random_state=seed), "r2", y
     else:
-        model = DecisionTreeClassifier(max_leaf_nodes=32, min_samples_leaf=5, random_state=seed)
+        # class_weight="balanced": without it a small tree on imbalanced data predicts the
+        # majority class in every leaf and strong features (adult: age, marital-status)
+        # scored 0.5, as if useless
+        model = DecisionTreeClassifier(max_leaf_nodes=32, min_samples_leaf=5,
+                                       class_weight="balanced", random_state=seed)
         scoring, y_enc = "balanced_accuracy", pd.factorize(y)[0]
     scores = {}
     for col in data.columns.drop(target):
@@ -189,12 +193,6 @@ def profile_dataset(df: pd.DataFrame, target: str, seed: int = 0) -> dict[str, A
     columns = {c: _column_profile(df[c], n_rows) for c in df.columns}
     task = infer_task_type(df[target])
 
-    # --- dataset level
-    dupes = int(df.duplicated().sum())
-    if dupes:
-        warnings.append(Warning("DUPLICATE_ROWS", "warning", None,
-                                f"{dupes} duplicate rows ({dupes / n_rows:.1%}); can inflate CV scores"))
-
     # --- target
     y = df[target]
     target_info: dict[str, Any] = {"task_type": task, "missing": int(y.isna().sum())}
@@ -244,6 +242,16 @@ def profile_dataset(df: pd.DataFrame, target: str, seed: int = 0) -> dict[str, A
             warnings.append(Warning("IMPOSSIBLE_VALUES", "warning", col, odd))
 
     # --- columns that duplicate each other's information
+    # --- duplicate rows, ignoring ID-like columns: a row ID makes copies look unique
+    # (adult-traps: its customer_id hid adult's 52 duplicate rows)
+    ids = [w.column for w in warnings if w.code == "ID_LIKE" and w.column]
+    dupes = int(df.drop(columns=ids).duplicated().sum())
+    if dupes:
+        warnings.append(Warning("DUPLICATE_ROWS", "warning", None,
+                                f"{dupes} duplicate rows ({dupes / n_rows:.1%})"
+                                + (f" when ID-like columns {ids} are ignored" if ids else "")
+                                + "; can inflate CV scores"))
+
     skip = {target} | {w.column for w in warnings if w.code == "ID_LIKE" and w.column}
     for a, b, how in redundant_pairs(df, columns, skip):
         warnings.append(Warning("REDUNDANT_COLUMNS", "info", b,

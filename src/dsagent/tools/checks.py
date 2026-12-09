@@ -78,6 +78,28 @@ def check_metrics(metrics: dict[str, Any], profile: dict[str, Any],
     if not isinstance(folds, int) or folds < 2:
         err("NO_CV", "cv_folds must be an integer >= 2: scores must come from cross-validation")
 
+    # --- per-fold scores (needed for the paired test between models, tools/stats.py)
+    if isinstance(folds, int):
+        for name in [m for m in REQUIRED_MODELS if m in models]:
+            fs = models[name].get("fold_scores")
+            if not isinstance(fs, list) or len(fs) != folds or not all(
+                    isinstance(x, (int, float)) and math.isfinite(x) for x in fs):
+                err("BAD_FOLD_SCORES", f"model {name!r} needs 'fold_scores': its {folds} "
+                                       "per-fold CV scores, in split order")
+            elif abs(sum(fs) / len(fs) - models[name]["mean"]) > 1e-3:
+                err("BAD_FOLD_SCORES", f"model {name!r}: the mean of fold_scores "
+                                       f"({sum(fs) / len(fs):.4f}) is not its 'mean' "
+                                       f"({models[name]['mean']:.4f})")
+
+    # --- what drives the best model (optional, so a missing one only warns)
+    fi = metrics.get("feature_importance")
+    if fi is None:
+        warn("NO_FEATURE_IMPORTANCE", "no feature_importance: the report cannot say what "
+                                      "drives the predictions")
+    elif not isinstance(fi, dict) or not fi or not all(
+            isinstance(v, (int, float)) and math.isfinite(v) for v in fi.values()):
+        warn("BAD_FEATURE_IMPORTANCE", "feature_importance must map feature names to numbers")
+
     # --- baselines
     missing = [m for m in REQUIRED_MODELS if m not in models]
     if missing:

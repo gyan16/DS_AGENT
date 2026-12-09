@@ -81,7 +81,8 @@ def test_forbidden_features(profile):
 
 
 def test_no_lift_is_a_warning(profile):
-    flat = {k: {"mean": 0.5, "std": 0.0} for k in ("dummy", "linear", "lightgbm")}
+    flat = {k: {"mean": 0.5, "std": 0.0, "fold_scores": [0.5] * 5}
+            for k in ("dummy", "linear", "lightgbm")}
     metrics = m(models=flat, best_model="dummy")
     assert "NO_LIFT" in codes(metrics, profile, severity="warning")
     assert not codes(metrics, profile)
@@ -95,7 +96,8 @@ def test_failed_check_sends_code_back(csv_path, tmp_path):  # noqa: F811
 
     assert final["status"] == "done" and final["attempts"] == 2
     first = final["history"][0]
-    assert first["ok"] is False and first["checks"][0]["code"] == "MISSING_BASELINE"
+    assert first["ok"] is False
+    assert "MISSING_BASELINE" in [c["code"] for c in first["checks"]]
     retry_prompt = llm.prompts[3][-1]["content"]
     assert "failed the automatic checks" in retry_prompt and "MISSING_BASELINE" in retry_prompt
     assert set(final["metrics"]["models"]) == {"dummy", "linear", "lightgbm"}

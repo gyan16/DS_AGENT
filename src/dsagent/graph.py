@@ -48,6 +48,7 @@ from dsagent.tools.checks import (
 )
 from dsagent.tools.claims import check_report, handling_facts
 from dsagent.tools.profiling import profile_dataset
+from dsagent.tools.stats import significance
 
 Status = Literal["running", "done", "failed", "budget_exceeded", "rejected"]
 MAX_PLAN_REVISIONS = 3
@@ -320,7 +321,8 @@ def build_graph(llm: LLMClient, sandbox: Sandbox, *, max_code_retries: int = 3,
             "attempt": attempt, "round": state.get("critic_round", 0) + 1, "ok": ok,
             "exit_code": res.exit_code, "timed_out": res.timed_out, "oom_killed": res.oom_killed,
             "duration_s": round(res.duration_s, 2), "code": state["code"],
-            "stderr_tail": res.stderr[-2000:], "artifacts": res.artifacts,
+            "stdout_tail": res.stdout[-4000:], "stderr_tail": res.stderr[-2000:],
+            "artifacts": res.artifacts,
             "checks": as_dicts(findings), "problem": problem,
         }
         update: dict[str, Any] = {
@@ -343,7 +345,8 @@ def build_graph(llm: LLMClient, sandbox: Sandbox, *, max_code_retries: int = 3,
     # ------------------------------------------------------------ critic agent
     def critic(state: AgentState) -> dict[str, Any]:
         rnd = state.get("critic_round", 0) + 1
-        metrics = {**state["metrics"], "lift_over_baselines": lift_over_baselines(state["metrics"])}
+        metrics = {**state["metrics"], "lift_over_baselines": lift_over_baselines(state["metrics"]),
+                   "significance": significance(state["metrics"])}
         warnings_text = json.dumps([f"{w['code']} ({w['column']}): {w['message']}"
                                     for w in state["profile"]["warnings"]], indent=1)
         rule_text = findings_text([Finding(**c) for c in state.get("checks", [])]) or "none"
@@ -379,6 +382,7 @@ def build_graph(llm: LLMClient, sandbox: Sandbox, *, max_code_retries: int = 3,
     def report(state: AgentState) -> dict[str, Any]:
         metrics = state["metrics"]
         lift = lift_over_baselines(metrics)
+        sig = significance(metrics)  # computed here, never by the LLM
         reviews = state.get("critic_reviews", [])
         last_review = reviews[-1] if reviews else {}
         unresolved = last_review.get("unresolved", [])
@@ -398,6 +402,7 @@ def build_graph(llm: LLMClient, sandbox: Sandbox, *, max_code_retries: int = 3,
                 goal=state["goal"], plan=json.dumps(state["plan"]),
                 feature_spec=json.dumps(state["feature_spec"]),
                 metrics=json.dumps({**metrics, "lift_over_baselines": lift,
+                                    "significance": sig,
                                     "check_warnings": state.get("checks", [])}, indent=1),
                 facts=json.dumps({**profile_facts(state["profile"]),
                                   "how_warnings_were_handled": handling_facts(
@@ -409,14 +414,14 @@ def build_graph(llm: LLMClient, sandbox: Sandbox, *, max_code_retries: int = 3,
         summary = ask(messages, "reporter")
         extra = {"lift": lift}
         facts = handling_facts(state["profile"], metrics, state["feature_spec"])
-        findings = check_report(summary, metrics, state["profile"], extra, facts)
+        findings = check_report(summary, metrics, state["profile"], extra, facts, sig)
         if findings:  # one rewrite with the exact problems; whatever remains is shown
             messages += [{"role": "assistant", "content": summary},
                          {"role": "user", "content": prompts.SUMMARY_REVISE.format(
                              findings=findings_text(findings))}]
             try:
                 summary = ask(messages, "reporter")
-                findings = check_report(summary, metrics, state["profile"], extra, facts)
+                findings = check_report(summary, metrics, state["profile"], extra, facts, sig)
             except BudgetExceeded:
                 pass  # keep the first summary; its findings are reported below it
         return {"summary": summary, "report_checks": as_dicts(findings), "status": "done"}

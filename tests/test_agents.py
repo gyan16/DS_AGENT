@@ -197,9 +197,16 @@ BAD_SUMMARY = ("LightGBM is statistically significantly better, reaching 0.777. 
                "No warnings were raised.")
 
 
+# LightGBM best, but its gain over the linear model is noise: the paired test says so
+NOISY_GAIN = {**VALID_METRICS, "best_model": "lightgbm", "models": {
+    **VALID_METRICS["models"],
+    "lightgbm": {"mean": 0.992, "std": 0.01, "train_mean": 1.0,
+                 "fold_scores": [1.0, 0.97, 1.0, 0.99, 1.0]}}}
+
+
 def test_report_rewritten_when_claims_fail(csv_path, tmp_path):  # noqa: F811
     llm = ScriptedLLM([PLAN, FEATURES, FIXED_CODE, CRITIC_OK, BAD_SUMMARY, SUMMARY])
-    final = build_graph(llm, MetricsSandbox(tmp_path)).invoke(inputs(csv_path))
+    final = build_graph(llm, MetricsSandbox(tmp_path, [NOISY_GAIN])).invoke(inputs(csv_path))
     assert final["summary"] == SUMMARY and final["report_checks"] == []
     rewrite_prompt = llm.prompts[-1][-1]["content"]
     assert "UNSUPPORTED_NUMBER" in rewrite_prompt and "0.777" in rewrite_prompt
@@ -210,11 +217,13 @@ def test_unfixed_claims_are_shown_in_the_report(csv_path, tmp_path):  # noqa: F8
     out = execute_run(data_path=csv_path, target="target", goal="g",
                       llm=ScriptedLLM([PLAN, FEATURES, FIXED_CODE, CRITIC_OK, BAD_SUMMARY,
                                        BAD_SUMMARY]),
-                      sandbox=MetricsSandbox(tmp_path), runs_dir=tmp_path / "runs")
+                      sandbox=MetricsSandbox(tmp_path, [NOISY_GAIN]), runs_dir=tmp_path / "runs")
     assert {c["code"] for c in out.state["report_checks"]} >= {"UNSUPPORTED_NUMBER",
                                                                "SIGNIFICANCE_CLAIM"}
     report = (out.run_dir / "report.md").read_text()
     assert "## Claims the checker could not verify" in report and "0.777" in report
+    assert "## Is the gain real?" in report and "| lightgbm vs linear |" in report
+    assert "## What drives the predictions (lightgbm)" in report and "`mean radius`" in report
 
 
 # ------------------------------------------------------------------ Supervisor

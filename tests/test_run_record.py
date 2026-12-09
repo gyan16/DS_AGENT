@@ -84,3 +84,8 @@ def test_failed_run_still_recorded(csv_path, tmp_path):  # noqa: F811
     assert "## Error" in (out.run_dir / "report.md").read_text()
     with pytest.raises(ValueError):
         replay_run(out.run_dir, AlwaysFailingSandbox(tmp_path / "x"))
+    # every prompt and reply is kept, and each attempt keeps its printed output
+    log = [json.loads(line) for line in (out.run_dir / "llm_log.jsonl").read_text().splitlines()]
+    assert [e["role"] for e in log] == ["planner", "features", "coder", "coder"]
+    assert log[2]["reply"] == FIXED_CODE and log[2]["messages"][0]["role"] == "system"
+    assert "stdout_tail" in rec["attempts"][0]

@@ -21,6 +21,8 @@ dependencies = [
     "typer",                        # CLI
     "rich",                         # readable terminal output
     "mcp>=2.3.0",
+    "mlflow>=3.18",
+    "streamlit>=1.68",
 ]
 
 [dependency-groups]
