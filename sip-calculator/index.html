@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SIP and portfolio calculator</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#f9f9f9, #0b0b0b);
+  --surface: light-dark(#ffffff, #191919);
+  --ink: light-dark(#191919, #efefef);
+  --ink-2: light-dark(#666666, #9c9c9c);
+  --grid: light-dark(#e7e7e7, #303030);
+  --axis: light-dark(#c2c2c2, #474747);
+  --control: light-dark(#8a8a8a, #777777);
+  --portfolio: light-dark(#257de0, #338ced);
+  --sip: light-dark(#f47230, #e76624);
+  --error: light-dark(#b82223, #f28a8b);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1120px; margin: 0 auto; padding: 32px 20px 48px; }
+h1 { font-size: 1.6rem; line-height: 1.25; margin: 0 0 24px; text-wrap: balance; }
+h2 { font-size: 1rem; margin: 0; }
+.layout { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 24px; align-items: start; }
+.panel { background: var(--surface); border: 1px solid var(--grid); border-radius: 10px; padding: 20px; }
+.results { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; min-width: 0; }
+
+.field + .field { margin-top: 20px; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.row label { font-size: .925rem; }
+.entry { display: flex; align-items: center; border: 1px solid var(--control); border-radius: 6px; padding: 0 10px; width: 164px; flex: none; }
+.entry:focus-within { outline: 2px solid var(--portfolio); outline-offset: 1px; }
+.entry input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: inherit; font: inherit; text-align: right; padding: 7px 0; font-variant-numeric: tabular-nums; }
+.entry span { color: var(--ink-2); padding-inline: 2px; }
+.entry:has([aria-invalid="true"]) { border-color: var(--error); }
+input[type=range] { width: 100%; height: 24px; margin: 4px 0 0; accent-color: var(--portfolio); }
+.hint { font-size: .8125rem; color: var(--ink-2); }
+.hint.error { color: var(--error); }
+
+.total { font-size: clamp(2rem, 6vw, 2.75rem); font-weight: 650; line-height: 1.15; margin: 4px 0; overflow-wrap: anywhere; }
+.muted { color: var(--ink-2); font-size: .925rem; margin: 0; }
+dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin: 20px 0 0; padding-top: 16px; border-top: 1px solid var(--grid); }
+dt { color: var(--ink-2); font-size: .8125rem; }
+dd { margin: 0; font-weight: 600; font-size: 1.1rem; }
+.key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
+.key.line { height: 2px; width: 16px; border-radius: 0; vertical-align: middle; background: var(--ink); }
+
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 8px 0 12px; font-size: .8125rem; color: var(--ink-2); }
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; height: 300px; border-radius: 4px; }
+.chart svg:focus-visible { outline: 2px solid var(--portfolio); outline-offset: 2px; }
+.chart text { fill: var(--ink-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.tip { position: absolute; top: 0; pointer-events: none; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 8px 10px; font-size: .8125rem; width: 230px; white-space: nowrap; }
+.tip div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tip b { font-variant-numeric: tabular-nums; }
+.tip span { color: var(--ink-2); }
+
+.scroll { overflow-x: auto; margin-top: 12px; }
+table { width: 100%; border-collapse: collapse; font-size: .875rem; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 8px 10px; white-space: nowrap; border-bottom: 1px solid var(--grid); }
+th { color: var(--ink-2); font-weight: 500; }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+th:last-child, td:last-child { padding-right: 0; }
+.note { font-size: .8125rem; color: var(--ink-2); max-width: 70ch; margin: 0; }
+
+@media (max-width: 860px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 560px) { main { padding: 20px 12px 32px; } .panel { padding: 16px; } dl { grid-template-columns: 1fr 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>SIP and portfolio calculator</h1>
+  <div class="layout">
+    <form class="panel" id="form" aria-label="Investment details"></form>
+    <div class="results">
+      <section class="panel" aria-labelledby="total-label">
+        <p class="muted" id="total-label"></p>
+        <p class="total" id="total"></p>
+        <p class="muted" id="real"></p>
+        <dl>
+          <div><dt><span class="key" style="background:var(--portfolio)"></span>From current portfolio</dt><dd id="fromPortfolio"></dd></div>
+          <div><dt><span class="key" style="background:var(--sip)"></span>From SIP</dt><dd id="fromSip"></dd></div>
+          <div><dt>Money put in</dt><dd id="invested"></dd></div>
+          <div><dt>Growth</dt><dd id="gain"></dd></div>
+        </dl>
+      </section>
+      <section class="panel">
+        <h2>Value at the end of each year</h2>
+        <div class="legend">
+          <span><span class="key" style="background:var(--portfolio)"></span>Current portfolio</span>
+          <span><span class="key" style="background:var(--sip)"></span>SIP</span>
+          <span><span class="key line"></span>Money put in</span>
+        </div>
+        <div class="chart" id="chart"><svg id="svg" tabindex="0" role="img"></svg><div class="tip" id="tip" hidden></div></div>
+      </section>
+      <section class="panel">
+        <h2>Year by year</h2>
+        <div class="scroll" tabindex="0" role="region" aria-label="Year by year table">
+          <table>
+            <thead><tr><th scope="col">Year</th><th scope="col">Monthly SIP</th><th scope="col">Money put in</th><th scope="col">Current portfolio</th><th scope="col">SIP</th><th scope="col">Total value</th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+      </section>
+      <p class="note">Money put in counts your current portfolio value plus every SIP instalment. SIPs are added at the start of each month, and the annual return is compounded monthly at the equivalent rate, so 12% a year means exactly 12% a year. Real returns vary from year to year; taxes and fund charges are not included.</p>
+    </div>
+  </div>
+</main>
+<script>
+// max is the largest value that can be typed; slider is where the slider stops.
+const FIELDS = [
+  { id: 'portfolio', label: 'Current portfolio value', value: 500000, min: 0, max: 1e10, slider: 1e7, step: 10000, money: true },
+  { id: 'sip', label: 'Monthly SIP', value: 10000, min: 0, max: 1e7, slider: 200000, step: 500, money: true },
+  { id: 'rate', label: 'Expected annual return', value: 12, min: 0, max: 30, slider: 30, step: 0.5, unit: '%' },
+  { id: 'years', label: 'Time period', value: 15, min: 1, max: 40, slider: 40, step: 1, unit: 'yrs', whole: true },
+  { id: 'stepUp', label: 'Yearly SIP increase', value: 0, min: 0, max: 25, slider: 25, step: 1, unit: '%' },
+  { id: 'inflation', label: 'Inflation', value: 6, min: 0, max: 20, slider: 15, step: 0.5, unit: '%' },
+];
+
+function project({ portfolio, sip, rate, years, stepUp, inflation }) {
+  const monthly = Math.pow(1 + rate / 100, 1 / 12);
+  let fromPortfolio = portfolio, fromSip = 0, invested = portfolio, instalment = sip;
+  const rows = [{ year: 0, instalment: 0, invested, fromPortfolio, fromSip, total: portfolio }];
+  for (let year = 1; year <= years; year++) {
+    if (year > 1) instalment *= 1 + stepUp / 100;
+    for (let m = 0; m < 12; m++) {
+      fromPortfolio *= monthly;
+      fromSip = (fromSip + instalment) * monthly;
+      invested += instalment;
+    }
+    rows.push({ year, instalment, invested, fromPortfolio, fromSip, total: fromPortfolio + fromSip });
+  }
+  const last = rows[rows.length - 1];
+  return { rows, last, real: last.total / Math.pow(1 + inflation / 100, years) };
+}
+
+const $ = id => document.getElementById(id);
+const grouped = n => n.toLocaleString('en-IN', { maximumFractionDigits: 0 });
+const rupees = n => '₹' + grouped(n);
+function short(n, digits = 2) {
+  const f = (v, unit) => '₹' + v.toLocaleString('en-IN', { maximumFractionDigits: digits }) + unit;
+  // Thresholds sit just below the unit so rounding never yields "100 lakh".
+  if (n >= 9.9995e11) return f(n / 1e12, ' lakh crore');
+  if (n >= 9999500) return f(n / 1e7, ' crore');
+  if (n >= 99999.5) return f(n / 1e5, ' lakh');
+  return rupees(n);
+}
+
+const state = {};
+let result;
+
+for (const f of FIELDS) {
+  state[f.id] = f.value;
+  const el = document.createElement('div');
+  el.className = 'field';
+  el.innerHTML = `
+    <div class="row"><label for="${f.id}">${f.label}</label>
+      <div class="entry">${f.money ? '<span>₹</span>' : ''}<input id="${f.id}" type="text" inputmode="${f.whole ? 'numeric' : 'decimal'}" autocomplete="off" aria-describedby="${f.id}-hint">${f.unit ? `<span>${f.unit}</span>` : ''}</div></div>
+    <input type="range" id="${f.id}-range" aria-label="${f.label} slider" min="${f.min}" max="${f.slider}" step="${f.step}">
+    <div class="hint" id="${f.id}-hint"></div>`;
+  $('form').append(el);
+  const input = $(f.id), range = $(f.id + '-range'), hint = $(f.id + '-hint');
+  const display = () => f.money ? grouped(state[f.id]) : String(state[f.id]);
+  const setHint = error => {
+    input.setAttribute('aria-invalid', String(!!error));
+    hint.classList.toggle('error', !!error);
+    hint.textContent = error || (f.money && state[f.id] >= 1e5 ? short(state[f.id]) : '');
+  };
+  input.value = display();
+  range.value = f.value;
+  setHint();
+  input.addEventListener('input', () => {
+    const text = input.value.replace(/[₹,\s]/g, '');
+    const n = /^\d*\.?\d*$/.test(text) && /\d/.test(text) ? Number(text) : NaN;
+    if (Number.isNaN(n) || n < f.min || n > f.max || (f.whole && !Number.isInteger(n))) {
+      const show = v => f.money ? short(v) : v + (f.unit === '%' ? '%' : '');
+      return setHint(`Enter a ${f.whole ? 'whole ' : ''}number from ${show(f.min)} to ${show(f.max)}`);
+    }
+    state[f.id] = n;
+    range.value = n;
+    setHint();
+    render();
+  });
+  input.addEventListener('blur', () => { if (input.getAttribute('aria-invalid') !== 'true') input.value = display(); });
+  range.addEventListener('input', () => {
+    state[f.id] = Number(range.value);
+    input.value = display();
+    setHint();
+    render();
+  });
+}
+$('form').addEventListener('submit', e => e.preventDefault());
+
+function render() {
+  result = project(state);
+  const { rows, last, real } = result;
+  $('total-label').textContent = `Portfolio value after ${state.years} ${state.years === 1 ? 'year' : 'years'}`;
+  $('total').textContent = rupees(last.total);
+  $('real').textContent = (last.total >= 1e5 ? `${short(last.total)}. ` : '') + `Worth ${short(real)} in today’s money at ${state.inflation}% inflation.`;
+  $('fromPortfolio').textContent = short(last.fromPortfolio);
+  $('fromSip').textContent = short(last.fromSip);
+  $('invested').textContent = short(last.invested);
+  $('gain').textContent = short(Math.max(0, last.total - last.invested));
+  $('rows').innerHTML = rows.slice(1).map(r =>
+    `<tr><td>${r.year}</td>${[r.instalment, r.invested, r.fromPortfolio, r.fromSip, r.total].map(v => `<td>${rupees(v)}</td>`).join('')}</tr>`).join('');
+  drawChart();
+}
+
+function niceStep(max, count) {
+  const raw = max / count, p = Math.pow(10, Math.floor(Math.log10(raw)));
+  return [1, 2, 2.5, 5, 10].find(m => m * p >= raw) * p;
+}
+
+let geo, active = null;
+function drawChart() {
+  const { rows, last } = result, svg = $('svg');
+  const W = $('chart').clientWidth, H = 300, R = 8, T = 10, B = 40;
+  if (!W) return;
+  const step = niceStep(Math.max(last.total, 1000), 4);
+  const top = Math.ceil(Math.max(last.total, 1000) / step - 1e-9) * step;
+  const L = 16 + 7 * Math.max(...[1, 2, 3, 4].map(k => short(Math.min(k * step, top)).length));
+  const y = v => T + (H - T - B) * (1 - v / top);
+  const band = (W - L - R) / rows.length, bw = Math.min(24, Math.max(3, band * 0.68));
+  const x = i => L + band * (i + 0.5);
+  geo = { W, L, band, n: rows.length };
+  let s = '';
+  for (let v = 0; v <= top + step / 2; v += step)
+    s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(${v ? '--grid' : '--axis'})"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${short(v)}</text>`;
+  s += `<rect id="hover" y="${T}" height="${H - T - B}" width="${band}" fill="var(--ink)" opacity=".07" visibility="hidden"/>`;
+  const bar = (i, from, to, color, rounded) => {
+    const h = y(from) - y(to);
+    if (h <= 0) return '';
+    const l = x(i) - bw / 2, r = rounded ? Math.min(4, bw / 2, h) : 0;
+    return `<path fill="var(${color})" d="M${l} ${y(from)}v${-(h - r)}q0 ${-r} ${r} ${-r}h${bw - 2 * r}q${r} 0 ${r} ${r}v${h - r}z"/>`;
+  };
+  const gap = 2 * top / (H - T - B);
+  rows.forEach((r, i) => {
+    s += bar(i, 0, r.fromPortfolio, '--portfolio', !r.fromSip);
+    s += bar(i, r.fromPortfolio ? r.fromPortfolio + gap : 0, r.total, '--sip', true);
+  });
+  const path = rows.map((r, i) => `${i ? 'L' : 'M'}${x(i)} ${y(r.invested)}`).join('');
+  s += `<path d="${path}" fill="none" stroke="var(--surface)" stroke-width="5" stroke-linejoin="round"/><path d="${path}" fill="none" stroke="var(--ink)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  const every = [1, 2, 5, 10].find(e => e * band >= 24) || 10;
+  rows.forEach((r, i) => { if (i % every === 0) s += `<text x="${x(i)}" y="${H - B + 17}" text-anchor="middle">${i}</text>`; });
+  s += `<text x="${(L + W - R) / 2}" y="${H - 5}" text-anchor="middle">Years from now</text>`;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.setAttribute('aria-label', `Portfolio grows from ${short(rows[0].total)} to ${short(last.total)} over ${state.years} years. Full figures are in the table below.`);
+  svg.innerHTML = s;
+  if (active !== null) select(Math.min(active, rows.length - 1));
+}
+
+function select(i) {
+  active = i;
+  const tip = $('tip'), hover = $('hover');
+  tip.hidden = i === null;
+  hover.setAttribute('visibility', i === null ? 'hidden' : 'visible');
+  if (i === null) return;
+  const r = result.rows[i], left = geo.L + geo.band * i;
+  hover.setAttribute('x', left);
+  const line = (name, v) => `<div><span>${name}</span><b>${short(v)}</b></div>`;
+  tip.innerHTML = `<div><b>${i ? 'Year ' + i : 'Today'}</b></div>` + line('Total', r.total) + line('Current portfolio', r.fromPortfolio) + line('SIP', r.fromSip) + line('Money put in', r.invested);
+  // Sit on whichever side of the bar has more room.
+  const right = left + geo.band + 8;
+  tip.style.left = Math.max(0, Math.min(geo.W - 230, left > geo.W / 2 ? left - 238 : right)) + 'px';
+}
+const svg = $('svg');
+const pick = e => {
+  const i = Math.floor((e.clientX - svg.getBoundingClientRect().left - geo.L) / geo.band);
+  select(i >= 0 && i < geo.n ? i : null);
+};
+svg.addEventListener('pointermove', pick);
+svg.addEventListener('pointerdown', pick);
+svg.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') select(null); });
+svg.addEventListener('blur', () => select(null));
+svg.addEventListener('keydown', e => {
+  const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (d) { e.preventDefault(); select(active === null ? (d > 0 ? 0 : geo.n - 1) : Math.max(0, Math.min(geo.n - 1, active + d))); }
+  if (e.key === 'Escape') select(null);
+});
+
+new ResizeObserver(drawChart).observe($('chart'));
+render();
+</script>
+</body>
+</html>
